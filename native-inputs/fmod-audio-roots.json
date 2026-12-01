@@ -399,7 +399,8 @@
     "0x13083ba6"
   ],
   "streaming_observed_calls": [
-    "0x13082b25"
+    "0x13082b25",
+    "0x1302102b"
   ],
   "sound_vtable_entries": [
     {
@@ -911,6 +912,73 @@
       "table": "0x130b6b48",
       "slot": 101,
       "target": "0x13084004"
+    }
+  ],
+  "stream_vtable_entries": [
+    {
+      "table": "0x130b6d08",
+      "slot": 0,
+      "target": "0x130210f1"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 1,
+      "target": "0x13087768"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 2,
+      "target": "0x130103d0"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 3,
+      "target": "0x130103d6"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 4,
+      "target": "0x1302102b"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 5,
+      "target": "0x13021069"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 6,
+      "target": "0x1302108d"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 7,
+      "target": "0x130210c1"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 8,
+      "target": "0x1301e054"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 9,
+      "target": "0x1302d1a1"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 10,
+      "target": "0x130881f1"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 11,
+      "target": "0x1307187d"
+    },
+    {
+      "table": "0x130b6d08",
+      "slot": 12,
+      "target": "0x1308b7fa"
     }
   ]
 }
