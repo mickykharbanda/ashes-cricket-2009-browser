@@ -1,0 +1,6 @@
+{
+  "localBaselineCommit": "560a8a8d4454c91e2dca06987071b4712dfdb5df",
+  "upstream": "https://github.com/austynoconnor/recomp-kit",
+  "export": "git archive of tracked baseline files only; no original game inputs or compiled game engines",
+  "note": "Baseline is a local commit, not an upstream reachable commit. Apply the repository patch to this exact snapshot."
+}

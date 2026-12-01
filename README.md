@@ -18,8 +18,8 @@ Original executables, DLLs, assets, memory dumps, Ghidra exports, generated game
 
 ## Build
 
-1. Clone [recomp-kit](https://github.com/austynoconnor/recomp-kit) into `kit/` and check out the commit above.
-2. Apply `patches/recomp-kit-ashes.patch` to that clean checkout. Follow its setup documentation for the compiler/toolchain.
+1. Copy the included `toolkit-baseline/` directory to `kit/` (for example, `cp -R toolkit-baseline kit`). This preserves the exact local baseline `560a8a8d4454c91e2dca06987071b4712dfdb5df`; that commit is not available from the upstream repository. Upstream attribution is in `NOTICE` and the included toolkit license.
+2. Apply `patches/recomp-kit-ashes.patch` inside that copy (`cd kit && git apply ../patches/recomp-kit-ashes.patch`). Follow the included toolkit setup documentation for its compiler/toolchain and dependencies. Preserve the vendored dependency licenses, including the GeneralUser GS soundfont license.
 3. Supply the matching local game installation and analysis inputs described in `NATIVE-PORT.md`. Generate the excluded startup-page input from your local run using the capture tools.
 4. Run `python tools/build.py --target web`; use `--target smoke` for the native diagnostic host.
 
