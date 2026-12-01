@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / 'kit'
 BASE = '560a8a8'
-ADDED = ('web/player/diagnostics.js', 'cmake/WasmTailTests.cmake',
+ADDED = ('web/player/diagnostics.js', 'web/player/touch-controls.js', 'cmake/WasmTailTests.cmake',
          'tools/recomp/tests/write_tail_fixture.py', 'tools/recomp/tests/verify_tail_fixture.py',
          'tools/recomp/finish_wasm.py')
 

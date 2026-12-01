@@ -8397,6 +8397,513 @@ index 0000000..06b035f
 +// Include enough frames to diagnose translated guest call chains in workers.
 +// This changes exception reporting only, not guest execution or stack limits.
 +if (typeof Error !== 'undefined') Error.stackTraceLimit = 256;
+diff --git a/web/player/touch-controls.js b/web/player/touch-controls.js
+new file mode 100644
+index 0000000..085061a
+--- /dev/null
++++ b/web/player/touch-controls.js
+@@ -0,0 +1,501 @@
++// On-screen controls for playing a recompiled game on a phone or tablet.
++//
++// The browser player is built for a keyboard and a mouse, so on a touchscreen
++// it has nothing to drive it. This draws a pad over the game and turns touches
++// into the same events a keyboard and mouse send, which is all the guest ever
++// sees: it has no idea a finger was involved, and nothing in the engine changes.
++//
++// It follows the layout Cricket 07's browser controls established
++// (cricket07-public/site/play/touch.js), which in turn mirrors the Android
++// app's own pad, so the two games feel the same in the hand:
++//
++//   - left: a thumbstick (or four separate arrows, switched in settings) that
++//     holds the arrow keys; a diagonal holds two at once, exactly what a
++//     keyboard reports. A generous dead zone, so a resting thumb does not walk
++//     the batsman;
++//   - right: the action buttons, nearest the thumb;
++//   - top right: the menu keys and the gear, which opens settings: thumbstick
++//     or arrows, size, opacity, the top row, "Move controls" (drag them
++//     anywhere, then tap the gear) and "Reset layout". Kept per browser;
++//   - every finger arrives at one listener, so sliding from one control to
++//     another behaves like a real pad;
++//   - a touch that lands on no control is a tap on the game itself: it moves
++//     the pointer there and clicks, which is how a mouse-driven game is played
++//     by hand.
++//
++// Which buttons appear comes from the game's own mapped pad configuration in
++// games.json (`inputHints.bindings`), so a second game needs no code here.
++'use strict';
++
++(function () {
++  const PREFS = 'recomp-touch-controls-v1';
++
++  // What a key event has to carry for SDL to recognise it. `code` is what SDL
++  // reads; `keyCode` is kept for anything still looking at the old field.
++  const KEYS = {
++    ArrowLeft: 37, ArrowRight: 39, ArrowUp: 38, ArrowDown: 40,
++    Enter: 13, Escape: 27, Space: 32, Tab: 9, ShiftLeft: 16, ControlLeft: 17,
++    PageUp: 33, PageDown: 34, F10: 121, Backspace: 8,
++  };
++  const NAMED = { ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown',
++    Enter: 'Enter', Escape: 'Escape', Space: ' ', Tab: 'Tab', ShiftLeft: 'Shift', ControlLeft: 'Control',
++    PageUp: 'PageUp', PageDown: 'PageDown', F10: 'F10', Backspace: 'Backspace' };
++  const ARROWS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
++
++  // A binding from games.json, as a button this pad can show. Anything it does
++  // not recognise is left out rather than guessed at: a wrong button is worse
++  // than a missing one, because it looks like it should work.
++  function fromBinding(value) {
++    if (typeof value !== 'string') return null;
++    if (value === 'mouse_left') return { mouse: 0, label: 'TAP' };
++    if (value === 'mouse_right') return { mouse: 2, label: 'ALT' };
++    if (value === 'mouse_middle') return null;
++    const key = value.startsWith('key:') ? value.slice(4) : null;
++    if (!key) return null;
++    const code = { Return: 'Enter', Escape: 'Escape', Space: 'Space', Tab: 'Tab',
++      LShift: 'ShiftLeft', RShift: 'ShiftLeft', LCtrl: 'ControlLeft', PageUp: 'PageUp',
++      PageDown: 'PageDown', F10: 'F10' }[key] || (KEYS[key] ? key : null);
++    if (!code) return null;
++    const label = { Enter: 'OK', Escape: 'ESC', Space: 'SPC', Tab: 'TAB', ShiftLeft: 'SHIFT',
++      ControlLeft: 'CTRL', PageUp: 'L1', PageDown: 'R1', F10: 'F10' }[code] || code;
++    return { code, label };
++  }
++
++  function load() {
++    try { return JSON.parse(localStorage.getItem(PREFS)) || {}; } catch { return {}; }
++  }
++  function store(p) {
++    try { localStorage.setItem(PREFS, JSON.stringify(p)); } catch { /* storage blocked: this visit only */ }
++  }
++
++  // Buttons for this game: its own bindings where they are understood, plus
++  // Enter and Escape, which every menu in the player needs whatever the game
++  // maps its pad to.
++  function buttonsFor(hints) {
++    const b = hints?.bindings || {};
++    const face = [], menu = [];
++    const seen = new Set();
++    const add = (list, spec) => {
++      if (!spec || seen.has(spec.code ?? 'mouse' + spec.mouse)) return;
++      seen.add(spec.code ?? 'mouse' + spec.mouse);
++      list.push(spec);
++    };
++    add(face, { code: 'Enter', label: 'OK' });
++    for (const name of ['cross', 'square', 'triangle', 'circle']) add(face, fromBinding(b[name]));
++    add(menu, { code: 'Escape', label: 'ESC' });
++    for (const name of ['l1', 'r1', 'r2', 'select']) add(menu, fromBinding(b[name]));
++    return { face: face.slice(0, 4), menu: menu.slice(0, 5) };
++  }
++
++  function setup(opts) {
++    const stage = opts.stage;
++    const root = opts.root;
++    const target = opts.target;          // the game's canvas
++    const hints = opts.hints;
++    const spec = buttonsFor(hints);
++
++    // --------------------------------------------------------------- output
++    // Three targets, because which one the guest listens on depends on how SDL
++    // attached itself; a duplicate keydown on an unlistened node costs nothing.
++    function sendKey(code, down) {
++      const init = { key: NAMED[code] || code, code, keyCode: KEYS[code] || 0,
++        which: KEYS[code] || 0, bubbles: true, cancelable: true, composed: true };
++      for (const node of [target, document, window]) {
++        try { node.dispatchEvent(new KeyboardEvent(down ? 'keydown' : 'keyup', init)); } catch { /* detached */ }
++      }
++    }
++
++    // A tap is shorter than a frame. The guest reads the keyboard once a frame,
++    // so a press and release inside one frame is never seen at all: tapping OK
++    // on the title screen did nothing, while holding it for a moment worked.
++    // So a key stays down for at least one slow frame however briefly it was
++    // touched. Pressing again inside that window cancels the pending release
++    // rather than restarting the key, which is what a held button should do.
++    //
++    // The figure is measured, not guessed: this game's frames run 60-200 ms in
++    // a match, and a 120 ms hold was still dropped at the title screen. It has
++    // to clear the slowest frame, while staying well under the delay before a
++    // held key starts repeating, or one tap would walk two menu rows.
++    const MIN_HOLD_MS = 260;
++    const held = new Set();
++    const sentAt = new Map();
++    const pending = new Map();
++    function press(code, down) {
++      if (down) {
++        const timer = pending.get(code);
++        if (timer) { clearTimeout(timer); pending.delete(code); }
++        if (held.has(code)) return;
++        held.add(code);
++        sentAt.set(code, performance.now());
++        sendKey(code, true);
++        return;
++      }
++      if (!held.has(code) || pending.has(code)) return;
++      const release = () => { pending.delete(code); held.delete(code); sendKey(code, false); };
++      const wait = MIN_HOLD_MS - (performance.now() - (sentAt.get(code) || 0));
++      if (wait > 0) pending.set(code, setTimeout(release, wait)); else release();
++    }
++    function flushHeld() {
++      for (const timer of pending.values()) clearTimeout(timer);
++      pending.clear();
++      for (const code of [...held]) { held.delete(code); sendKey(code, false); }
++    }
++    // A mouse-driven game wants the pointer where the finger is, so a tap moves
++    // it there first and only then clicks; a click at a stale position is how
++    // the batsman ends up aiming somewhere nobody touched.
++    function mouseAt(clientX, clientY, type, button) {
++      const init = { clientX, clientY, button: button || 0, buttons: type === 'mouseup' ? 0 : (button === 2 ? 2 : 1),
++        bubbles: true, cancelable: true, composed: true };
++      try { target.dispatchEvent(new MouseEvent(type, init)); } catch { /* detached */ }
++    }
++    function clickAt(clientX, clientY, button) {
++      mouseAt(clientX, clientY, 'mousemove', button);
++      mouseAt(clientX, clientY, 'mousedown', button);
++      // Held as long as a key is, and for the same reason: a click opened and
++      // closed inside one of the guest's frames is never seen.
++      setTimeout(() => mouseAt(clientX, clientY, 'mouseup', button), MIN_HOLD_MS);
++    }
++    // Where the last touch left the pointer, so a mouse button on the pad
++    // clicks where the player was last looking. Until a finger has been on the
++    // game it is the middle of the picture, which is where a cricket game puts
++    // what you are aiming at - not the corner a zeroed cursor would start in.
++    let cursor = null;
++    const centre = () => {
++      const r = target.getBoundingClientRect();
++      return [r.left + r.width / 2, r.top + r.height / 2];
++    };
++
++    // --------------------------------------------------------------- state
++    const cv = document.createElement('canvas');
++    root.appendChild(cv);
++    const ctx = cv.getContext('2d');
++    const toast = document.createElement('div');
++    toast.id = 'touch-toast';
++    toast.hidden = true;
++    root.appendChild(toast);
++
++    const prefs = load();
++    let stickMode = prefs.stick ?? true;
++    let topBar = prefs.topbar ?? true;
++    let scale = prefs.scale ?? 1;
++    let opacity = prefs.alpha ?? 0.82;
++    const offs = prefs.offs || {};       // control -> [dx, dy] from where the layout puts it
++
++    const mk = (s, pill) => ({ ...s, id: s.code || ('mouse' + s.mouse), pill, cx: 0, cy: 0, rx: 0, ry: 0, down: false, on: new Set() });
++    const pads = [
++      mk({ code: 'ArrowLeft', label: '◀' }), mk({ code: 'ArrowRight', label: '▶' }),
++      mk({ code: 'ArrowUp', label: '▲' }), mk({ code: 'ArrowDown', label: '▼' }),
++      ...spec.face.map((s) => mk(s, false)),
++      ...spec.menu.map((s) => mk(s, true)),
++    ];
++    const MENU = new Set(spec.menu.map((s) => s.code || ('mouse' + s.mouse)));
++    const byId = (id) => pads.find((p) => p.id === id);
++    const hit = (p, x, y) => {
++      if (p.pill) return x >= p.cx - p.rx && x <= p.cx + p.rx && y >= p.cy - p.ry && y <= p.cy + p.ry;
++      const dx = (x - p.cx) / p.rx, dy = (y - p.cy) / p.ry;
++      return dx * dx + dy * dy <= 1;
++    };
++    const visible = (p) => {
++      if (ARROWS.includes(p.code) && stickMode) return false;
++      return !MENU.has(p.id) || topBar;
++    };
++    const within = (x, y, cx, cy, r) => (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
++
++    let stickCx = 0, stickCy = 0, stickR = 0, knobR = 0, knobX = 0, knobY = 0, stickPointer = null;
++    const stickKeys = [false, false, false, false];
++    const gear = { cx: 0, cy: 0, rx: 0, ry: 0 };
++    let W = 0, H = 0, editing = false, dragging = null, dragX = 0, dragY = 0;
++    const owner = new Map();             // pointerId -> pad it went down on
++
++    // --------------------------------------------------------------- layout
++    // Phones keep gestures along the edges (home bar, back swipe), so nothing
++    // sits within `edge` of them, plus the notch insets. env() cannot be read
++    // directly, so a hidden probe pads itself with them and is measured.
++    const probe = document.createElement('div');
++    probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) ' +
++      'env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)';
++    document.body.appendChild(probe);
++    const inset = (side) => parseFloat(getComputedStyle(probe)['padding' + side[0].toUpperCase() + side.slice(1)]) || 0;
++
++    function place(p, cx, cy, rx, ry) { Object.assign(p, { cx, cy, rx, ry }); }
++    function layout() {
++      const r = stage.getBoundingClientRect();
++      W = r.width; H = r.height;
++      if (!W || !H) return;
++      const dpr = Math.min(window.devicePixelRatio || 1, 3);
++      cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
++      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
++      // small landscape phones are ~390px tall: shrink a little so the stick
++      // and the buttons do not meet in the middle
++      const s = scale * Math.min(1, H / 400);
++      const L = 34 + inset('left'), R = 34 + inset('right'), B = 26 + inset('bottom'), T = inset('top');
++
++      stickR = 74 * s; knobR = 30 * s;
++      stickCx = L + stickR; stickCy = H - B - stickR;
++      const ar = 34 * s, off = 44 * s;   // the arrow cross shares the stick's centre
++      place(byId('ArrowLeft'), stickCx - off, stickCy, ar, ar);
++      place(byId('ArrowRight'), stickCx + off, stickCy, ar, ar);
++      place(byId('ArrowUp'), stickCx, stickCy - off, ar, ar);
++      place(byId('ArrowDown'), stickCx, stickCy + off, ar, ar);
++
++      // action buttons as a diamond, bottom right; the first is nearest the
++      // thumb's rest, because it is the one pressed most
++      const dr = 40 * s, dOff = 54 * s;
++      const cx = W - R - (dr + dOff), cy = H - B - (dr + dOff);
++      const seats = [[cx, cy + dOff, dr * 1.18], [cx + dOff, cy, dr], [cx, cy - dOff, dr], [cx - dOff, cy, dr]];
++      spec.face.forEach((f, i) => {
++        const seat = seats[i]; if (!seat) return;
++        place(byId(f.code || ('mouse' + f.mouse)), seat[0], seat[1], seat[2], seat[2]);
++      });
++
++      const pw = 46 * s, ph = 24 * s;
++      const top = Math.max(T, 20) + ph;  // menu keys along the top right, clear of both thumbs
++      let x = W - R - pw;
++      for (const m of spec.menu) { place(byId(m.code || ('mouse' + m.mouse)), x, top, pw, ph); x -= pw * 2 + 12; }
++      Object.assign(gear, { cx: topBar ? x : W - R - pw, cy: top, rx: pw * 0.75, ry: ph });
++
++      // dragged controls keep their offset, and are kept on screen so none can
++      // be pushed out of reach
++      for (const p of pads) {
++        const o = offs[p.id] || [0, 0];
++        p.cx = Math.max(p.rx, Math.min(W - p.rx, p.cx + o[0]));
++        p.cy = Math.max(p.ry, Math.min(H - p.ry, p.cy + o[1]));
++      }
++      const so = offs.stick || [0, 0];
++      stickCx = Math.max(stickR, Math.min(W - stickR, stickCx + so[0]));
++      stickCy = Math.max(stickR, Math.min(H - stickR, stickCy + so[1]));
++      knobX = stickCx; knobY = stickCy;
++      draw();
++    }
++
++    // -------------------------------------------------------------- painting
++    // Dark translucent fill with a light outline, so a control reads against a
++    // white menu and a sunlit pitch alike.
++    const rgba = (r, g, b, a) => `rgba(${r},${g},${b},${Math.max(0, Math.min(1, a))})`;
++    function pill(cx, cy, rx, ry, label, pressed, rounded) {
++      const a = opacity;
++      ctx.fillStyle = pressed ? rgba(236, 240, 245, a + 0.15) : rgba(16, 20, 26, a);
++      ctx.strokeStyle = pressed ? rgba(16, 20, 26, a + 0.12) : rgba(255, 255, 255, a + 0.12);
++      ctx.lineWidth = 2;
++      ctx.beginPath();
++      if (rounded) ctx.roundRect(cx - rx, cy - ry, rx * 2, ry * 2, ry);
++      else ctx.arc(cx, cy, rx, 0, Math.PI * 2);
++      ctx.fill(); ctx.stroke();
++      ctx.fillStyle = pressed ? rgba(16, 20, 26, a + 0.24) : rgba(255, 255, 255, a + 0.24);
++      ctx.font = `700 ${Math.round(Math.min(ry * 0.9, rx * 0.72))}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
++      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
++      ctx.fillText(label, cx, cy + 1);
++    }
++    function draw() {
++      ctx.clearRect(0, 0, W, H);
++      for (const p of pads) if (visible(p)) pill(p.cx, p.cy, p.rx, p.ry, p.label, p.down, p.pill);
++      if (stickMode) {
++        ctx.fillStyle = rgba(16, 20, 26, opacity * 0.55);
++        ctx.strokeStyle = rgba(255, 255, 255, opacity);
++        ctx.lineWidth = 2;
++        ctx.beginPath(); ctx.arc(stickCx, stickCy, stickR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
++        ctx.fillStyle = rgba(238, 242, 247, opacity + 0.12);
++        ctx.strokeStyle = rgba(16, 20, 26, opacity);
++        ctx.beginPath(); ctx.arc(knobX, knobY, knobR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
++      }
++      pill(gear.cx, gear.cy, gear.rx, gear.ry, '⚙', editing, true);
++      if (editing) {                     // a dashed outline round everything that can be dragged
++        ctx.setLineDash([6, 5]); ctx.strokeStyle = 'rgba(69,207,121,.9)'; ctx.lineWidth = 2;
++        for (const p of pads) if (visible(p)) { ctx.beginPath(); ctx.roundRect(p.cx - p.rx - 4, p.cy - p.ry - 4, p.rx * 2 + 8, p.ry * 2 + 8, 8); ctx.stroke(); }
++        if (stickMode) { ctx.beginPath(); ctx.arc(stickCx, stickCy, stickR + 4, 0, Math.PI * 2); ctx.stroke(); }
++        ctx.setLineDash([]);
++      }
++    }
++    let raf = 0;
++    const redraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(); }); };
++
++    // ------------------------------------------------------------------ keys
++    function set(p, down) {
++      if (p.down === down) return;
++      p.down = down;
++      if (p.mouse !== undefined) {
++        if (down) { const at = cursor || centre(); clickAt(at[0], at[1], p.mouse); }
++      } else press(p.code, down);
++      if (down) navigator.vibrate?.(8);
++    }
++    function pressPad(p, id) { p.on.add(id); set(p, true); }
++    function liftPad(p, id) {
++      p.on.delete(id);
++      if (p.on.size) return;             // another finger is still on it
++      set(p, false);
++    }
++    function moveStick(x, y) {
++      let dx = x - stickCx, dy = y - stickCy, len = Math.hypot(dx, dy);
++      const max = stickR - knobR;
++      if (len > max && len > 0) { dx = dx / len * max; dy = dy / len * max; len = max; }
++      knobX = stickCx + dx; knobY = stickCy + dy;
++      const want = [false, false, false, false];
++      if (len > max * 0.34) {            // dead zone
++        const a = Math.atan2(dy, dx);
++        want[0] = Math.cos(a) < -0.383; want[1] = Math.cos(a) > 0.383;
++        want[2] = Math.sin(a) < -0.383; want[3] = Math.sin(a) > 0.383;
++      }
++      for (let i = 0; i < 4; i++) if (want[i] !== stickKeys[i]) { stickKeys[i] = want[i]; press(ARROWS[i], want[i]); }
++    }
++    function centreStick() {
++      knobX = stickCx; knobY = stickCy;
++      for (let i = 0; i < 4; i++) if (stickKeys[i]) { stickKeys[i] = false; press(ARROWS[i], false); }
++    }
++    function releaseAll() {
++      for (const p of pads) { p.on.clear(); set(p, false); }
++      // Leaving the page is not a tap, so the minimum hold does not apply:
++      // anything still down goes up now rather than after the window closes.
++      flushHeld();
++      owner.clear(); stickPointer = null; centreStick(); redraw();
++    }
++
++    // -------------------------------------------------------------- pointers
++    const local = (e) => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
++    const params = () => new URLSearchParams(location.search);
++    const live = () => root.offsetParent !== null && !document.getElementById('touch-settings');
++    const find = (x, y) => pads.find((p) => visible(p) && hit(p, x, y));
++    const onGear = (x, y) => Math.abs(x - gear.cx) <= gear.rx + 6 && Math.abs(y - gear.cy) <= gear.ry + 6;
++    const ours = (e) => { e.preventDefault(); e.stopPropagation(); };
++    // Anything on the page that is a control in its own right - the fullscreen
++    // button, this pad's own settings sheet - is not the game area. Without
++    // this the capture listener below swallows every press on them, because
++    // "not one of my pads" otherwise means "a tap on the pitch".
++    const theirs = (e) => !!(e.target?.closest?.('button, input, label, #touch-settings'));
++    let tapping = null;                  // a finger on the open game area
++
++    stage.addEventListener('pointerdown', (e) => {
++      if (!live() || theirs(e) || (e.pointerType === 'mouse' && !params().has('touch'))) return;
++      const [x, y] = local(e);
++      if (editing) {
++        ours(e);
++        if (onGear(x, y)) { setEditing(false); return; }
++        dragging = find(x, y)?.id || (stickMode && within(x, y, stickCx, stickCy, stickR * 1.25) ? 'stick' : null);
++        dragX = x; dragY = y;
++        return;
++      }
++      if (onGear(x, y)) { ours(e); openSettings(); return; }
++      const p = find(x, y);
++      if (p) { ours(e); owner.set(e.pointerId, p); pressPad(p, e.pointerId); }
++      else if (stickMode && stickPointer === null && within(x, y, stickCx, stickCy, stickR * 1.25)) {
++        ours(e); stickPointer = e.pointerId; moveStick(x, y);
++      } else {
++        // the open game area: aim here, and click on release if the finger
++        // stayed put, so dragging to aim does not also play a shot
++        ours(e);
++        tapping = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
++        cursor = [e.clientX, e.clientY];
++        mouseAt(e.clientX, e.clientY, 'mousemove');
++      }
++      try { stage.setPointerCapture(e.pointerId); } catch { /* gone already */ }
++      redraw();
++    }, true);
++
++    stage.addEventListener('pointermove', (e) => {
++      if (theirs(e) && !owner.has(e.pointerId) && e.pointerId !== stickPointer) return;
++      if (editing) {
++        if (!dragging) return;
++        ours(e);
++        const [x, y] = local(e);
++        const o = offs[dragging] || (offs[dragging] = [0, 0]);
++        o[0] += x - dragX; o[1] += y - dragY; dragX = x; dragY = y;
++        layout();
++        return;
++      }
++      if (e.pointerId === stickPointer) { ours(e); moveStick(...local(e)); redraw(); return; }
++      if (tapping && e.pointerId === tapping.id) {
++        ours(e);
++        if (Math.hypot(e.clientX - tapping.x, e.clientY - tapping.y) > 12) tapping.moved = true;
++        cursor = [e.clientX, e.clientY];
++        mouseAt(e.clientX, e.clientY, 'mousemove');
++        return;
++      }
++      const pad = owner.get(e.pointerId);
++      if (!pad) return;
++      ours(e);
++      const [x, y] = local(e);
++      // sliding off releases and sliding back on presses again, as on a real pad
++      if (hit(pad, x, y)) pressPad(pad, e.pointerId); else liftPad(pad, e.pointerId);
++      redraw();
++    }, true);
++
++    const up = (e) => {
++      if (editing) { if (dragging) { ours(e); save(); } dragging = null; return; }
++      let mine = false;
++      if (e.pointerId === stickPointer) { stickPointer = null; centreStick(); mine = true; }
++      if (tapping && e.pointerId === tapping.id) {
++        if (!tapping.moved && e.type === 'pointerup') clickAt(tapping.x, tapping.y, 0);
++        tapping = null; mine = true;
++      }
++      const pad = owner.get(e.pointerId);
++      if (pad) { owner.delete(e.pointerId); liftPad(pad, e.pointerId); mine = true; }
++      if (mine) { ours(e); redraw(); }
++    };
++    stage.addEventListener('pointerup', up, true);
++    stage.addEventListener('pointercancel', up, true);
++    window.addEventListener('blur', releaseAll);
++    document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
++
++    // -------------------------------------------------------------- settings
++    function save() { store({ stick: stickMode, topbar: topBar, scale, alpha: opacity, offs }); }
++    function showToast(t) {
++      toast.textContent = t; toast.hidden = false; toast.style.opacity = '1';
++      clearTimeout(showToast.t1); clearTimeout(showToast.t2);
++      showToast.t1 = setTimeout(() => { toast.style.opacity = '0'; }, 3500);
++      showToast.t2 = setTimeout(() => { toast.hidden = true; }, 3900);
++    }
++    function setEditing(on) {
++      if (editing === on) return;
++      releaseAll();
++      editing = on; dragging = null;
++      if (on) showToast('Drag the controls where you want them, then tap the gear.');
++      redraw();
++    }
++    function openSettings() {
++      releaseAll();
++      let stick = stickMode;
++      const box = document.createElement('div');
++      box.id = 'touch-settings';
++      box.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Controls">
++          <h2>Controls</h2>
++          <div class="seg"><button type="button" data-m="stick">Thumbstick</button><button type="button" data-m="pad">Four arrows</button></div>
++          <label>Size <input type="range" min="70" max="150" data-k="size"></label>
++          <label>Opacity <input type="range" min="25" max="100" data-k="alpha"></label>
++          <label><input type="checkbox" data-k="top"> Show the menu keys</label>
++          <div class="row3"><button type="button" data-a="reset">Reset layout</button>
++            <button type="button" data-a="move">Move controls</button><button type="button" class="primary" data-a="done">Done</button></div>
++        </div>`;
++      const q = (sel) => box.querySelector(sel);
++      const seg = () => box.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.m === 'stick') === stick)));
++      box.querySelectorAll('.seg button').forEach((b) => { b.onclick = () => { stick = b.dataset.m === 'stick'; seg(); }; });
++      seg();
++      q('[data-k=size]').value = Math.round(scale * 100);
++      q('[data-k=alpha]').value = Math.round(opacity * 100);
++      q('[data-k=top]').checked = topBar;
++      const apply = () => {
++        stickMode = stick;
++        topBar = q('[data-k=top]').checked;
++        scale = Math.max(0.7, Math.min(1.5, q('[data-k=size]').value / 100));
++        opacity = Math.max(0.25, Math.min(1, q('[data-k=alpha]').value / 100));
++        save(); box.remove(); layout();
++      };
++      q('[data-a=done]').onclick = apply;
++      q('[data-a=move]').onclick = () => { apply(); setEditing(true); };
++      q('[data-a=reset]').onclick = () => { for (const k of Object.keys(offs)) delete offs[k]; apply(); };
++      box.addEventListener('pointerdown', (e) => { if (e.target === box) apply(); });   // tap outside: keep and close
++      stage.appendChild(box);
++    }
++
++    new ResizeObserver(layout).observe(stage);
++    window.addEventListener('orientationchange', () => setTimeout(layout, 300));
++    layout();
++    return { layout, releaseAll };
++  }
++
++  // A touchscreen, or ?touch=1 to try the pad with a mouse on a desktop.
++  function wanted() {
++    if (new URLSearchParams(location.search).has('touch')) return true;
++    return matchMedia('(pointer:coarse)').matches;
++  }
++
++  window.RecompTouch = { setup, wanted, buttonsFor };
++})();
 diff --git a/cmake/WasmTailTests.cmake b/cmake/WasmTailTests.cmake
 new file mode 100644
 index 0000000..5c34e90
