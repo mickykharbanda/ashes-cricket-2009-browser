@@ -6,7 +6,7 @@
 // genuinely different products:
 //
 //   Android  -> Micky's Games, our own app, which opens the hosted Ashes player.
-//   iPhone   -> the demand-loaded standalone player; Home Screen is optional.
+//   iPhone   -> Add to Home Screen, then open the installed game.
 //   PC / Mac -> the browser player (?device=pc).
 //
 // The answer is carried in the link, so choosing "iPhone" shows the iPhone screen even from a
@@ -57,8 +57,8 @@
     var android = option('Android', 'Android phone',
       'Open it in Micky\u2019s Games.', APP);
     var iphone = option('iPhone', 'iPhone or iPad',
-      ready ? 'Play in Safari with touch controls.' : 'Coming soon \u2014 a smaller build is on the way.',
-      PLAY + '?device=ios' + version);
+      ready ? 'Add to Home Screen. Play from the Ashes icon.' : 'Coming soon \u2014 a smaller build is on the way.',
+      '/ashes/install/');
     if(!ready) iphone.classList.add('choose-soon');
     var computer = option('Computer', 'PC or Mac',
       'Plays in this browser. Nothing to install.', PLAY + '?device=pc' + version);

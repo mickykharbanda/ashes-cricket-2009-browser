@@ -12,7 +12,8 @@ ADDED = ('web/player/diagnostics.js', 'web/player/touch-controls.js', 'cmake/Was
          'tools/recomp/tests/write_tail_fixture.py', 'tools/recomp/tests/verify_tail_fixture.py',
          'tools/recomp/finish_wasm.py', 'tools/recomp/split_wasm.py',
          'tools/recomp/tests/test_split_wasm.py', 'web/player/split-loader.js',
-         'platform/tests/web_memory_tests.cpp')
+         'platform/tests/web_memory_tests.cpp',
+         'tools/recomp/tests/test_compact_entries.py', 'docs/compact-entries.md')
 
 
 def main():

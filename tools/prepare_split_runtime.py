@@ -57,6 +57,22 @@ def main():
         raise ValueError('The reviewed Emscripten bootstrap changed')
     source = source.replace('"Ashes2009Native.wasm"', '"Ashes2009Mobile.wasm"')
     source = source.replace('var pthreadPoolSize=8;', 'var pthreadPoolSize=2;')
+    # SDL queries this layout size every frame. CSS presentation transforms must
+    # not feed their enlarged bounding box back into the GPU drawable size.
+    # Pointer coordinates still use the real transformed bounding rectangle.
+    measure = 'target=findEventTarget(target);if(!target)return-4;var rect=getBoundingClientRect(target);(growMemViews(),HEAPF64)[width>>>3>>>0]=rect.width;'
+    if source.count(measure) != 1:
+        raise ValueError('The reviewed Emscripten canvas measurement changed')
+    source = source.replace(measure, measure.replace('var rect=getBoundingClientRect(target);',
+        'var rect=target===Module["canvas"]?{width:target.clientWidth,height:target.clientHeight}:getBoundingClientRect(target);'))
+    # Bound phone GPU buffers independently of the high-DPI control overlay.
+    # DPR 3 plus a presentation transform can otherwise allocate several
+    # times the screen's pixels before the game has drawn its first frame.
+    dpi = 'function _emscripten_get_device_pixel_ratio(){if(ENVIRONMENT_IS_PTHREAD)return proxyToMainThread(7,0,1);return devicePixelRatio}'
+    if source.count(dpi) != 1:
+        raise ValueError('The reviewed Emscripten pixel-ratio query changed')
+    source = source.replace(dpi, dpi.replace('return devicePixelRatio}',
+        'return Math.min(devicePixelRatio,1.5,Math.sqrt(921600/Math.max(1,innerWidth*innerHeight)))}'))
     loader = (ROOT / 'kit/web/player/split-loader.js').read_text()
     bootstrap = '''
 ;RecompSplitLoader.install({base: new URL('code/',
@@ -271,6 +287,23 @@ window.visualViewport?.addEventListener('resize', fillMobilePicture);
 document.addEventListener('fullscreenchange', fillMobilePicture);
 fillMobilePicture();
 ''' + standalone[end:]
+    standalone = standalone.replace("    const run = async lock => {", '''    // Home Screen icons and old tabs always move to the latest mobile build
+    // before allocating its memory. Offline starts retain their installed build.
+    try {
+      const releaseResponse = await fetch('/ashes/release.json', {cache:'no-store'});
+      if (releaseResponse.ok) {
+        const release = await releaseResponse.json();
+        if (release.mobilePlayer) {
+          const next = new URL(release.mobilePlayer, location.origin);
+          const normalize = path => path.replace(/\\.html$/, '');
+          if (next.origin === location.origin && next.pathname.startsWith('/ashes/play/')
+              && normalize(next.pathname) !== normalize(location.pathname)) {
+            next.search = location.search; location.replace(next.href); return;
+          }
+        }
+      }
+    } catch {}
+    const run = async lock => {''')
     (args.out / 'mobile.html').write_text(standalone)
     files.append({'file': 'mobile.html', 'bytes': (args.out / 'mobile.html').stat().st_size,
                   'sha256': digest(args.out / 'mobile.html')})

@@ -57,7 +57,11 @@ def main():
         shutil.copytree(base, out)
     game_out = out / 'ashes'
     game_out.mkdir(exist_ok=True)
+    if (ROOT / 'hosting/.well-known').is_dir():
+        shutil.copytree(ROOT / 'hosting/.well-known', out / '.well-known', dirs_exist_ok=True)
     templates = ROOT / 'hosting/ashes-native'
+    if (templates / 'install').is_dir():
+        shutil.copytree(templates / 'install', game_out / 'install', dirs_exist_ok=True)
     for f in templates.iterdir():
         if f.is_file() and f.name not in ('sw.js', 'player.html', 'home-card.html', 'README.md', 'launch.html'):
             shutil.copy2(f, game_out / f.name)
@@ -258,6 +262,11 @@ def main():
     redirects = out / '_redirects'
     lines = [v for v in redirects.read_text().splitlines()
              if not v.startswith(('/ashes/play ', '/ashes/play/ '))]
+    # Retire the mobile URL observed in a real iPhone process crash. Existing
+    # Home Screen installations can otherwise remain pinned to that engine.
+    retired_mobile = '/ashes/play/89d6c029b3d1/ashes2009/mobile'
+    lines = [v for v in lines if not v.startswith((retired_mobile + ' ', retired_mobile + '.html '))]
+    lines.extend(f'{path} /ashes/play/ 302' for path in (retired_mobile, retired_mobile + '.html'))
     redirects.write_text('\n'.join(lines) + '\n')
     card = (templates / 'home-card.html').read_text().strip()
     for name in ('index.html', 'home/index.html'):

@@ -13,10 +13,17 @@ try{
   if(!response.ok)throw new Error('The game could not be reached.');
   const release=await response.json(),params=new URLSearchParams(location.search);
   const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+  const standalone=navigator.standalone===true||matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+  if ((ios||params.get('device')==='ios')&&!standalone) {
+    location.replace('/ashes/install/');
+  } else if (/Android/i.test(navigator.userAgent)&&params.get('app')!=='1') {
+    location.replace('/mobile/#download');
+  } else {
   const mobile=params.get('engine')!=='desktop'&&(ios||matchMedia('(pointer:coarse)').matches||params.get('engine')==='split'||params.get('device')==='ios');
   const target=new URL(mobile&&release.mobilePlayer?release.mobilePlayer:release.player,location.origin);
   if(target.origin!==location.origin||!target.pathname.startsWith('/ashes/play/'))throw new Error('The game link is invalid.');
   target.search=location.search;
   location.replace(target.href);
+  }
 }catch(error){message.textContent='The game could not load. Check your connection and try again.';retry.hidden=false;}
 </script></html>

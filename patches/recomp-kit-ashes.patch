@@ -1,11 +1,16 @@
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index cd8bb3a..afff8d0 100644
+index cd8bb3a..bffc693 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
-@@ -2,6 +2,164 @@
+@@ -2,6 +2,169 @@
  
  ## Unreleased
  
++- Add opt-in compact translated entry adapters. Alternate guest addresses keep
++  their exact dispatch targets while sharing a parent adapter, reducing startup
++  function metadata. Runtime hooks deliver through indexed base/raw helpers.
++  Static override headers remain unsupported in this opt-in mode.
++
 +- Enumerate a concrete DirectSound playback device after the default alias,
 +  honor enumeration cancellation, and report the stereo speaker constant correctly.
 +  Audio libraries that skip the default alias can now initialize playback.
@@ -3027,6 +3032,37 @@ index 8bc24e5..fa43881 100644
  
      // Five malformed forms for each of the five verbs. The categories the
      // brief names are missing operand, non-integer, unknown enum, extra token
+diff --git a/mods/hooks.cpp b/mods/hooks.cpp
+index b7e483a..e5d8656 100644
+--- a/mods/hooks.cpp
++++ b/mods/hooks.cpp
+@@ -344,7 +344,7 @@ void run_one(PopHookInvocation *inv, const HookRef &h, pop_cpu_v1 *cpu) {
+ 
+ void run_base(PopHookInvocation *inv) {
+     inv->base_ran = 1;
+-    recomp_base_ptrs[inv->index](inv->cpu);
++    recomp_base_call(inv->cpu, inv->index);
+     inv->ret_done = 1; // the original performed the guest RET
+ }
+ 
+@@ -406,7 +406,7 @@ static void mods_hook_dispatch(X86 *c, uint32_t index) {
+         // guest is never left mid-call, and say so once.
+         LOGW("mods: hook recursion deeper than %d at %08x; running the original", MODS_MAX_DEPTH,
+              recomp_func_addrs[index]);
+-        recomp_base_ptrs[index](c);
++        recomp_base_call(c, index);
+         return;
+     }
+ 
+@@ -1109,7 +1109,7 @@ PopModStatus mods_call_original(const PopModApi *api, uint32_t addr, pop_cpu_v1
+     // Bypasses recomp_hook_ptrs on purpose: this is the original. Calls it
+     // makes internally still go through normal generated call sites.
+     inv->base_ran = 1;
+-    recomp_base_ptrs[recomp_index_of(addr)](inv->cpu);
++    recomp_base_call(inv->cpu, recomp_index_of(addr));
+     // A hook reached inside the original may have unwound past this frame.
+     // Refreshing the caller's view then would write through an invocation the
+     // thread no longer has.
 diff --git a/platform/CMakeLists.txt b/platform/CMakeLists.txt
 index 1b1c534..f945891 100644
 --- a/platform/CMakeLists.txt
@@ -6205,7 +6241,7 @@ index 0d3fee1..ebcaadf 100644
  // Guest spelling shared by shell folder APIs; creation uses the write overlay.
  std::string shell_folder_guest_path(uint32_t csidl, bool create);
 diff --git a/runtime/x86.h b/runtime/x86.h
-index 4dc8955..1445d62 100644
+index 4dc8955..5d1655c 100644
 --- a/runtime/x86.h
 +++ b/runtime/x86.h
 @@ -64,7 +64,9 @@ extern uint8_t *g_mem;
@@ -6227,7 +6263,18 @@ index 4dc8955..1445d62 100644
  
  /* ------------------------------------------------------ hook dispatch -- */
  
-@@ -1530,6 +1534,52 @@ static inline int64_t fist_i64(X86 *c) {
+@@ -476,6 +480,10 @@ extern void (*const recomp_base_ptrs[])(X86 *c);
+  * over the override set - which is how a run record states what was replaced,
+  * instead of trusting an environment variable read after the build. */
+ extern void (*const recomp_raw_ptrs[])(X86 *c);
++/* Deliver through these helpers, including from hooks: compact translations
++ * share adapters and need the selected guest entry alongside the pointer. */
++void recomp_base_call(X86 *c, uint32_t index);
++void recomp_raw_call(X86 *c, uint32_t index);
+ extern RecompHookFn recomp_hook_ptrs[];
+ extern uint8_t recomp_hooked[];
+ 
+@@ -1530,6 +1538,52 @@ static inline int64_t fist_i64(X86 *c) {
      return fto_i64(c, ST(c, 0));
  }
  
@@ -6402,7 +6449,7 @@ index 5b02e67..49d7f21 100644
          # The lock lives at <build root>/recomp/.lock: BuildLock joins build/recomp/.lock onto its argument.
          with buildlock.BuildLock(args.build_root.parent, "tools/build.py"):
 diff --git a/tools/game_config.py b/tools/game_config.py
-index ee15a7a..8e4f44a 100644
+index ee15a7a..51ead6b 100644
 --- a/tools/game_config.py
 +++ b/tools/game_config.py
 @@ -71,10 +71,12 @@ def windows_version(value):
@@ -6421,7 +6468,7 @@ index ee15a7a..8e4f44a 100644
      return value
  
  
-@@ -150,9 +152,35 @@ def load(game_dir):
+@@ -150,12 +152,43 @@ def load(game_dir):
      missing = [key for key in REQUIRED_GAME_KEYS if key not in game]
      if missing:
          raise ValueError("%s: missing [game] keys: %s" % (source, ", ".join(missing)))
@@ -6458,7 +6505,15 @@ index ee15a7a..8e4f44a 100644
      resumable = translate.setdefault("resumable_stacks", False)
      if not isinstance(resumable, bool):
          raise ValueError("%s: [translate] resumable_stacks must be a boolean" % source)
-@@ -237,16 +265,20 @@ def load_aux_modules(cfg, game_dir, source):
++    compact = translate.setdefault("compact_entries", False)
++    if not isinstance(compact, bool):
++        raise ValueError("%s: [translate] compact_entries must be a boolean" % source)
++    if compact and translate.get("overrides"):
++        raise ValueError("%s: compact_entries does not support static override headers" % source)
+     alignment = translate.setdefault("function_alignment", 16)
+     if type(alignment) is not int or alignment <= 0:
+         raise ValueError("%s: [translate] function_alignment must be a positive integer" % source)
+@@ -237,16 +270,20 @@ def load_aux_modules(cfg, game_dir, source):
      module; the default arena is 0x10000000."""
      game = cfg["game"]
      guest_size = int(game.setdefault("guest_size", GUEST_SIZE_DEFAULT))
@@ -6502,6 +6557,27 @@ index e9d2983..e55190c 100644
      lines.append("set(RECOMP_GUEST_SIZE %s)" % c_hex(game["guest_size"]))
      # The generated sources include this header before they define FN_<addr>,
      # which is how a game replaces one translated function with a native one.
+diff --git a/tools/gen_stub_translation.py b/tools/gen_stub_translation.py
+index 90653d0..a81cbf9 100644
+--- a/tools/gen_stub_translation.py
++++ b/tools/gen_stub_translation.py
+@@ -23,6 +23,7 @@ FUNCS_H = """/* generated by tools/gen_stub_translation.py -- link-only stub, do
+ 
+ TABLE_C = """/* generated by tools/gen_stub_translation.py -- link-only stub, do not edit */
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <stdint.h>
+ #include "funcs.h"
+ 
+@@ -34,6 +35,8 @@ const uint32_t recomp_func_count = 0;
+ const char *recomp_profile_name(uint32_t i) { (void)i; return 0; }
+ void (*const recomp_base_ptrs[1])(X86 *) = {0};
+ void (*const recomp_raw_ptrs[1])(X86 *) = {0};
++void recomp_base_call(X86 *c, uint32_t i) { (void)c; (void)i; abort(); }
++void recomp_raw_call(X86 *c, uint32_t i) { (void)c; (void)i; abort(); }
+ uint8_t recomp_hooked[1];
+ RecompHookFn recomp_hook_ptrs[1] = {0};
+ uint32_t recomp_override_count(void) { return 0; }
 diff --git a/tools/lazy_static.py b/tools/lazy_static.py
 index 2093566..af0dbfc 100644
 --- a/tools/lazy_static.py
@@ -6659,7 +6735,7 @@ index aad70f5..8e1b856 100644
      base = TABLE + 2
      targets, tr = decode([(0, "MOV EAX,dword ptr [ECX + 0x40]"),
 diff --git a/tools/recomp/tests/test_translate_driver.py b/tools/recomp/tests/test_translate_driver.py
-index 71465b7..15ee9e7 100644
+index 71465b7..a5fefba 100644
 --- a/tools/recomp/tests/test_translate_driver.py
 +++ b/tools/recomp/tests/test_translate_driver.py
 @@ -13,6 +13,16 @@ sys.path.insert(0, os.path.join(ROOT, "tools/recomp"))
@@ -6766,6 +6842,24 @@ index 71465b7..15ee9e7 100644
          # The listed caller must still reject a literal jump to undecodable
          # code; span recovery must not turn the bad bytes into an owned block.
          with pytest.raises(T.TranslateError, match="literal dispatch targets"):
+@@ -885,7 +948,7 @@ def test_bounded_continuation_recovery_rejects_incomplete_code(code, bound):
+     assert img.recover(entry, set(), bounds=(entry, entry + bound)) == []
+ 
+ 
+-def translate_entry_fixture(tmp_path, monkeypatch, img, listings_at):
++def translate_entry_fixture(tmp_path, monkeypatch, img, listings_at, config=None):
+     """Run discovery over a synthetic PE while preserving real scan order."""
+     listings = tmp_path / "functions"
+     listings.mkdir()
+@@ -906,7 +969,7 @@ def translate_entry_fixture(tmp_path, monkeypatch, img, listings_at):
+     binary.write_bytes(img.data)
+     curated.write_text("")
+     monkeypatch.setattr(T, "configure", lambda cfg: None)
+-    monkeypatch.setattr(T.game_config, "load", lambda path: {})
++    monkeypatch.setattr(T.game_config, "load", lambda path: config or {})
+     for name, value in (("LISTINGS", listings), ("FUNCS_TSV", table),
+                         ("BINARY", binary), ("CURATED", curated)):
+         monkeypatch.setattr(T, name, str(value))
 @@ -1319,7 +1382,7 @@ def test_pruned_cleanup_alias_falls_back_to_listed_span(tmp_path, monkeypatch, l
      setup += b"\x5a\x59\x59\x64\x89\x10\x68" + struct.pack("<I", epilogue)
      cleanup = guess + len(setup)
@@ -7314,7 +7408,7 @@ index f569db1..35f5ef7 100644
      text = translate("00401100  XOR EAX,EAX\n" + TAIL)
      assert "CALL_FN(00401000);" in text
 diff --git a/tools/recomp/translate.py b/tools/recomp/translate.py
-index 944f2ca..d921c4c 100644
+index 944f2ca..4bd7cdb 100644
 --- a/tools/recomp/translate.py
 +++ b/tools/recomp/translate.py
 @@ -34,6 +34,20 @@ import game_config  # noqa: E402
@@ -7522,7 +7616,7 @@ index 944f2ca..d921c4c 100644
      out = set()
      for fn in parsed:
          # A loop that cannot fall out of itself never returns either.
-@@ -1698,6 +1767,37 @@ def noreturn_callees_from(parsed, iat_names, image=None):
+@@ -1698,11 +1767,45 @@ def noreturn_callees_from(parsed, iat_names, image=None):
      return out
  
  
@@ -7560,7 +7654,15 @@ index 944f2ca..d921c4c 100644
  class Translator(object):
      def __init__(self, image, func_addrs, opts):
          self.image = image
-@@ -1795,6 +1895,11 @@ class Translator(object):
+         self.func_addrs = func_addrs      # set of all known function entry points
+         self.opts = opts
++        # Parent bodies, not hundreds of thousands of entry adapter functions,
++        # own compact dispatch. Recovered/retranslated bodies replace this list.
++        self.compact_entries_by_fn = {}
+         self.stats = defaultdict(int)
+         # Instructions replaced by a trap because this translator cannot model
+         # them. Reported at the end of a run: a listing decoding data as code
+@@ -1795,6 +1898,11 @@ class Translator(object):
          """Is `ins` a direct CALL to a callee the listings show never returning?"""
          if ins.mnem != "CALL":
              return False
@@ -7572,7 +7674,7 @@ index 944f2ca..d921c4c 100644
          t = self.branch_target(ins)
          return t is not None and t in self.noreturn_callees
  
-@@ -2011,7 +2116,7 @@ class Translator(object):
+@@ -2011,7 +2119,7 @@ class Translator(object):
          if t is not None and t not in fn.pushed_continuations:
              return [fn.index[t]] if t in fn.index else []
          nxt = i + 1 if (i + 1 < len(fn.insns) and fn.contiguous[i]) else None
@@ -7581,7 +7683,7 @@ index 944f2ca..d921c4c 100644
              # MSVC pads between functions with INT3, and a listing cut at a
              # call that never returns runs that padding into the next
              # function. Nothing falls out of the padding: the byte after it
-@@ -2349,6 +2454,14 @@ class Translator(object):
+@@ -2349,6 +2457,14 @@ class Translator(object):
  
      def plausible_code(self, va):
          """Could `va` be an address in this program's code?"""
@@ -7596,7 +7698,7 @@ index 944f2ca..d921c4c 100644
          return self.image.is_exec(va) and self.image.looks_like_code_start(va) or (
              self.image.is_exec(va) and self.image.md is not None
              and bool(list(self.image.md.disasm(
-@@ -2484,6 +2597,9 @@ class Translator(object):
+@@ -2484,6 +2600,9 @@ class Translator(object):
                                     byte, with `other` bounded to n values
          (None, None)               neither
          """
@@ -7606,7 +7708,7 @@ index 944f2ca..d921c4c 100644
          for j in range(i - 1, max(-1, i - 16), -1):
              ins = fn.insns[j]
              if ins.mnem == "CMP" and len(ins.ops) == 2:
-@@ -2505,6 +2621,54 @@ class Translator(object):
+@@ -2505,6 +2624,54 @@ class Translator(object):
              return (None, None)
          return (None, None)
  
@@ -7661,7 +7763,7 @@ index 944f2ca..d921c4c 100644
      #: How many index values reach the table, given `CMP idx,N` and the guard
      #: that follows it.  Only a guard that branches AWAY on out-of-range values
      #: bounds the fall-through path the JMP sits on: JA leaves 0..N (N+1
-@@ -2561,6 +2725,45 @@ class Translator(object):
+@@ -2561,6 +2728,45 @@ class Translator(object):
  
      # -- emission ----------------------------------------------------------
  
@@ -7707,7 +7809,15 @@ index 944f2ca..d921c4c 100644
      def prepare(self, fn, strict=False):
          """Index the function and decode its jump tables (needed before both
          liveness and entry-point discovery).
-@@ -2665,7 +2868,11 @@ class Translator(object):
+@@ -2595,6 +2801,7 @@ class Translator(object):
+         preceded by a dispatch switch, and every entry is a three-line wrapper,
+         so no code is duplicated."""
+         entries = sorted(set(entries))
++        self.compact_entries_by_fn.pop(fn.addr, None)
+         # An alternate entry must be an instruction in THIS body.  A block can
+         # be re-recovered between the discovery rounds and the final pass -
+         # recursive descent makes them grow - so an entry registered against
+@@ -2665,7 +2872,12 @@ class Translator(object):
              labels.add(fn.addr)
          prologue = 0                 # lines before the first instruction
          if entries:
@@ -7715,12 +7825,13 @@ index 944f2ca..d921c4c 100644
 +            # Keep genuinely large shared bodies shared. With many entry
 +            # wrappers, LLVM otherwise repeatedly analyzes/clones the same
 +            # thousands of instructions for constant entry arguments.
-+            attribute = "__attribute__((noinline)) " if len(fn.insns) >= 1024 and len(entries) >= 8 else ""
++            attribute = "__attribute__((noinline)) " if (getattr(self.opts, "compact_entries", False)
++                                                       or (len(fn.insns) >= 1024 and len(entries) >= 8)) else ""
 +            out.append(attribute + "static void body_%08x(X86 *c, uint32_t entry_) {" % fn.addr)
              if fn.seh_escapes:
                  out.append("    uint64_t seh_mark_ = recomp_seh_frame_mark(c);")
              out.append("    switch (entry_) {")
-@@ -2686,6 +2893,12 @@ class Translator(object):
+@@ -2686,6 +2898,12 @@ class Translator(object):
                  continue
              if ins.addr in labels:
                  out.append("L_%08x: ;" % ins.addr)
@@ -7733,7 +7844,7 @@ index 944f2ca..d921c4c 100644
              body = self.emit(fn, i, live_out[i])
              for line in body:
                  out.append("    " + line)
-@@ -2698,7 +2911,8 @@ class Translator(object):
+@@ -2698,7 +2916,8 @@ class Translator(object):
                  self.stats["_listing_gap"] += 1
                  self.notes.append(
                      "%08x: listing gap, %s falls through to %08x" % (ins.addr, ins.mnem, t))
@@ -7743,7 +7854,31 @@ index 944f2ca..d921c4c 100644
                      out.append("    " + line)
          # A function whose last listed instruction is not a terminator falls
          # through into the next function.
-@@ -3166,7 +3380,10 @@ class Translator(object):
+@@ -2726,10 +2945,19 @@ class Translator(object):
+                                 " | ".join(l.strip() for l in out[:prologue])))
+         out.append("}")
+         if entries:
+-            out.append("void fn_%08x(X86 *c) { body_%08x(c, 0u); }" % (fn.addr, fn.addr))
+-            for e in entries:
+-                out.append("void fn_%08x(X86 *c) { body_%08x(c, %s); }"
+-                           % (e, fn.addr, hexlit(e)))
++            if getattr(self.opts, "compact_entries", False):
++                self.compact_entries_by_fn[fn.addr] = tuple(entries)
++                # Consume before entering the body: nested calls and scheduler
++                # handoffs cannot change an already-selected continuation.
++                out.append("void entry_%08x(X86 *c) {" % fn.addr)
++                out.append("    uint32_t entry_ = recomp_dispatch_entry;")
++                out.append("    recomp_dispatch_entry = 0u;")
++                out.append("    body_%08x(c, entry_);\n}" % fn.addr)
++            else:
++                out.append("void fn_%08x(X86 *c) { body_%08x(c, 0u); }" % (fn.addr, fn.addr))
++                for e in entries:
++                    out.append("void fn_%08x(X86 *c) { body_%08x(c, %s); }"
++                               % (e, fn.addr, hexlit(e)))
+         return out
+ 
+     # ---- helpers used by emit -------------------------------------------
+@@ -3166,7 +3394,10 @@ class Translator(object):
              t = self.branch_target(ins)
              if t is None:
                  raise TranslateError("indirect conditional jump")
@@ -7755,7 +7890,7 @@ index 944f2ca..d921c4c 100644
  
          if m == "JMP":
              t = self.branch_target(ins)
-@@ -3247,7 +3464,8 @@ class Translator(object):
+@@ -3247,7 +3478,8 @@ class Translator(object):
          # the destination is written, because a destination is commonly also
          # the source and these are not sequences of independent moves.
          SSE_LANE_OPS = {"PXOR": "^", "XORPD": "^", "XORPS": "^", "PAND": "&", "ANDPD": "&",
@@ -7765,7 +7900,7 @@ index 944f2ca..d921c4c 100644
          SSE_LANE_FORMS = ("PANDN", "ANDNPD", "ANDNPS", "PCMPEQD", "PUNPCKLDQ", "PUNPCKHDQ",
                            "PUNPCKLQDQ", "UNPCKLPD", "UNPCKHPD", "MOVDDUP", "MOVLPD", "MOVLPS",
                            "MOVHPD", "MOVHPS", "SHUFPS", "SHUFPD", "MOVAPD", "MOVUPD")
-@@ -3335,7 +3553,7 @@ class Translator(object):
+@@ -3335,7 +3567,7 @@ class Translator(object):
              dst, src = ops[0], ops[1]
              # Which host type this form works in. The conversions name both,
              # so they spell their own operands out instead.
@@ -7774,7 +7909,7 @@ index 944f2ca..d921c4c 100644
  
              def scalar(op, as_single):
                  if op.kind == "xmm":
-@@ -3370,7 +3588,14 @@ class Translator(object):
+@@ -3370,7 +3602,14 @@ class Translator(object):
                  L.append(store_scalar(dst, "(%s)(int32_t)%s" % ("float" if single else "double",
                                                                  read_op(src, 32)), single))
              elif m in ("CVTTSD2SI", "CVTTSS2SI"):
@@ -7790,7 +7925,7 @@ index 944f2ca..d921c4c 100644
              elif m == "CVTSD2SS":
                  L.append(store_scalar(dst, "(float)%s" % scalar(src, False), True))
              elif m == "CVTSS2SD":
-@@ -3442,6 +3667,8 @@ class Translator(object):
+@@ -3442,6 +3681,8 @@ class Translator(object):
              return ["recomp_int(c, %s);" % hexlit(parse_imm(ins.ops[0]))]
          if m == "INT3":
              return ["recomp_int(c, 3u);"]
@@ -7799,7 +7934,7 @@ index 944f2ca..d921c4c 100644
          if m == "IN":
              size = operand_size(ops[:1], hint=32)
              port = read_op(ops[1], 32) if len(ops) > 1 else "0u"
-@@ -3607,7 +3834,7 @@ class Translator(object):
+@@ -3607,7 +3848,7 @@ class Translator(object):
  
      # ---- x87 -------------------------------------------------------------
  
@@ -7808,7 +7943,7 @@ index 944f2ca..d921c4c 100644
                     "FIMUL", "FIDIV", "FIDIVR", "FICOM", "FICOMP"}
  
      def x87_mem_value(self, op):
-@@ -3717,17 +3944,18 @@ class Translator(object):
+@@ -3717,17 +3958,18 @@ class Translator(object):
                  L.append("fdrop(c);")
              return L
  
@@ -7832,7 +7967,15 @@ index 944f2ca..d921c4c 100644
                  L.append("fdrop(c);")
              return L
  
-@@ -4045,6 +4273,15 @@ def main():
+@@ -4034,6 +4276,7 @@ def main():
+                     help="translate the auxiliary module [modules.aux.KEY] instead of the executable")
+     args = ap.parse_args()
+     cfg = game_config.load(args.game)
++    args.compact_entries = cfg.get("translate", {}).get("compact_entries", False) and not (args.module or args.as_module)
+     configure(cfg)
+     if args.module:
+         configure_module(cfg, args.module)
+@@ -4045,6 +4288,15 @@ def main():
          AUX_MODULE = {"name": args.as_module, "base": cfg["game"]["image_base"],
                        "size": 0}  # the image's extent, filled in once it is read
      image = Image(BINARY)
@@ -7848,7 +7991,7 @@ index 944f2ca..d921c4c 100644
      discovered = []
      if args.discovered:
          global EXTRA_ENTRY_POINTS
-@@ -4517,7 +4754,14 @@ def main():
+@@ -4517,7 +4769,14 @@ def main():
                  stubs = set(seh_frame_sites(probe_fn, image).values())
                  for ins in probe_fn.insns:
                      if ins.mnem == "PUSH" and ins.ops:
@@ -7864,7 +8007,7 @@ index 944f2ca..d921c4c 100644
                          if op.kind == "imm" and t < op.imm < bounds[1]:
                              continuations.add(op.imm)
                  for stub in stubs:
-@@ -4623,6 +4867,11 @@ def main():
+@@ -4623,6 +4882,11 @@ def main():
                  # been cut by a worthless claim rather than by a boundary, and
                  # may_pass has already limited what it could step over.
                  end = image.insn_end(retry[-1].addr, retry[-1].mnem)
@@ -7876,7 +8019,7 @@ index 944f2ca..d921c4c 100644
                  inside = [a for a in boundaries if t < a < end]
                  if all(entry_strength.get(a, 0) == 0
                         and a not in pointer_callees and a not in relocated
-@@ -4853,6 +5102,9 @@ def main():
+@@ -4853,6 +5117,9 @@ def main():
      seh_stubs = set()
      converged = False
      for _round in range(64):
@@ -7886,7 +8029,7 @@ index 944f2ca..d921c4c 100644
          tr.func_addrs = all_addrs
          tr.all_insn_addrs = set(owner)
          tr.jumptables.clear()
-@@ -5605,7 +5857,8 @@ def main():
+@@ -5605,7 +5872,8 @@ def main():
          body = bodies[fn.addr]
          if fn.addr in INTRINSIC_BODY:
              continue                      # a one-line call into the runtime
@@ -7896,7 +8039,20 @@ index 944f2ca..d921c4c 100644
              continue                      # multi-entry form, dispatched below
          lines = [l for l in body[1:] if l.strip()]
          # Host-only ownership bookkeeping does not execute a guest instruction
-@@ -5698,21 +5951,7 @@ def main():
+@@ -5680,6 +5948,12 @@ def main():
+                              ", ".join("%08x" % a for a in missing_patches))
+ 
+     # funcs.h ---------------------------------------------------------------
++    compact_owners = {}
++    entry_name_set = set(entry_names)
++    for owner, targets in tr.compact_entries_by_fn.items():
++        if owner in bodies:
++            compact_owners[owner] = owner
++            compact_owners.update((target, owner) for target in targets if target in entry_name_set)
+     with open(os.path.join(args.out, "funcs.h"), "w") as fh:
+         fh.write("/* generated by tools/recomp/translate.py -- do not edit */\n")
+         fh.write("#ifndef RECOMP_FUNCS_H\n#define RECOMP_FUNCS_H\n")
+@@ -5698,21 +5972,19 @@ def main():
          P = SYMBOL_PREFIX
          fh.write("extern const uint32_t %sfunc_addrs[];\nextern uint8_t %shooked[];\n"
                   "extern RecompHookFn %shook_ptrs[];\n" % (P, P, P))
@@ -7916,10 +8072,29 @@ index 944f2ca..d921c4c 100644
 -                 "} while (0)\n"
 -                 "#endif\n" % (P, P, P, P, P))
 +        fh.write(call_macros(P))
++        if compact_owners:
++            fh.write("/* Thread-local selector is consumed before a body can yield. */\n"
++                     "#ifdef __cplusplus\nextern thread_local uint32_t recomp_dispatch_entry;\n"
++                     "#else\nextern _Thread_local uint32_t recomp_dispatch_entry;\n#endif\n"
++                     "static inline void recomp_enter(X86 *c, uint32_t entry, void (*body)(X86 *))\n"
++                     "{ recomp_dispatch_entry = entry; body(c); }\n")
++            for owner in sorted(set(compact_owners.values())):
++                fh.write("void entry_%08x(X86 *c);\n" % owner)
++            for address, owner in sorted(compact_owners.items()):
++                selector = "0u" if address == owner else hexlit(address)
++                fh.write("#define fn_%08x(cpu_) recomp_enter((cpu_), %s, entry_%08x)\n"
++                         % (address, selector, owner))
          for i, a in enumerate(entry_names):
              fh.write("#define FIDX_%08x %du\n" % (a, i))
          # Both spellings are declared: fn_ADDR because the chunk defines it,
-@@ -5727,8 +5966,10 @@ def main():
+@@ -5722,13 +5994,16 @@ def main():
+         for a in entry_names:
+             fh.write("#ifndef FN_%08x\n#define FN_%08x fn_%08x\n#endif\n" % (a, a, a))
+         for a in entry_names:
+-            fh.write("void fn_%08x(X86 *c);\nvoid FN(%08x)(X86 *c);\n" % (a, a))
++            if a not in compact_owners:
++                fh.write("void fn_%08x(X86 *c);\nvoid FN(%08x)(X86 *c);\n" % (a, a))
+         fh.write("#endif\n")
  
      # chunks ----------------------------------------------------------------
      nchunk = 0
@@ -7932,7 +8107,35 @@ index 944f2ca..d921c4c 100644
          path = os.path.join(args.out, "chunk_%03d.c" % nchunk)
          with open(path, "w") as fh:
              fh.write("/* generated by tools/recomp/translate.py -- do not edit */\n")
-@@ -5924,25 +6165,37 @@ int recomp_thunk_target_kind(uint32_t target)
+@@ -5820,17 +6095,24 @@ def main():
+         fh.write("};\n")
+         fh.write("void (*const %sbase_ptrs[])(X86 *) = {\n" % P)
+         for a in entry_names:
+-            fh.write("    FN(%08x),\n" % a)
++            fh.write("    entry_%08x,\n" % compact_owners[a] if a in compact_owners
++                     else "    FN(%08x),\n" % a)
+         fh.write("};\n\n")
++        if compact_owners:
++            fh.write("_Thread_local uint32_t recomp_dispatch_entry;\n")
++        select = "    recomp_dispatch_entry = %sfunc_addrs[i];\n" % P if compact_owners else ""
++        fh.write("void %sbase_call(X86 *c, uint32_t i)\n{\n%s    %sbase_ptrs[i](c);\n}\n\n" % (P, select, P))
+         fh.write("static void %srun_base(X86 *c, uint32_t i)\n"
+-                 "{\n    %sbase_ptrs[i](c);\n}\n\n" % (P, P))
++                 "{\n    %sbase_call(c, i);\n}\n\n" % (P, P))
+         # The untouched translations, beside the possibly-overridden ones: the
+         # two differ exactly where this build defined an FN_<addr> override, so
+         # the override set becomes a fact the binary states about itself.
+         fh.write("void (*const %sraw_ptrs[])(X86 *) = {\n" % P)
+         for a in entry_names:
+-            fh.write("    fn_%08x,\n" % a)
++            fh.write("    entry_%08x,\n" % compact_owners[a] if a in compact_owners
++                     else "    fn_%08x,\n" % a)
+         fh.write("};\n\n")
++        fh.write("void %sraw_call(X86 *c, uint32_t i)\n{\n%s    %sraw_ptrs[i](c);\n}\n\n" % (P, select, P))
+         fh.write("RecompHookFn %shook_ptrs[] = {\n" % P)
+         for _a in entry_names:
+             fh.write("    %srun_base,\n" % P)
+@@ -5924,25 +6206,37 @@ int recomp_thunk_target_kind(uint32_t target)
  static void recomp_call_inner(X86 *c, uint32_t target);
  void recomp_call(X86 *c, uint32_t target)
  {
@@ -7957,7 +8160,7 @@ index 944f2ca..d921c4c 100644
 -        if (recomp_profile_enabled) recomp_profile_push((uint32_t)i);
  #ifdef RECOMP_NO_HOOKS
 -        recomp_base_ptrs[i](c);
-+    recomp_base_ptrs[i](c);
++    recomp_base_call(c, i);
  #else
 -        if (__atomic_load_n(&recomp_hooked[i], __ATOMIC_ACQUIRE))
 -            recomp_hook_ptrs[i](c, (uint32_t)i);
@@ -7966,7 +8169,7 @@ index 944f2ca..d921c4c 100644
 +    if (__atomic_load_n(&recomp_hooked[i], __ATOMIC_ACQUIRE))
 +        recomp_hook_ptrs[i](c, i);
 +    else
-+        recomp_base_ptrs[i](c);
++        recomp_base_call(c, i);
  #endif
 -        if (recomp_profile_enabled) recomp_profile_pop();
 +}
@@ -7984,7 +8187,7 @@ index 944f2ca..d921c4c 100644
          return;
      }
      if (recomp_module_call(c, target)) return;
-@@ -5960,16 +6213,13 @@ void recomp_jump(X86 *c, uint32_t target)
+@@ -5960,16 +6254,13 @@ void recomp_jump(X86 *c, uint32_t target)
      if (recomp_seh_pending_target()) recomp_seh_intercept(c, target);
      int32_t i = recomp_lookup(target);
      if (i >= 0) {
@@ -8009,7 +8212,7 @@ index 944f2ca..d921c4c 100644
      }
      if (recomp_module_call(c, target)) return;
 diff --git a/tools/test.py b/tools/test.py
-index 0aea3f4..e3b074d 100644
+index 0aea3f4..68f00b2 100644
 --- a/tools/test.py
 +++ b/tools/test.py
 @@ -10,6 +10,7 @@ import json
@@ -8020,7 +8223,15 @@ index 0aea3f4..e3b074d 100644
  import subprocess
  import sys
  import tempfile
-@@ -56,12 +57,17 @@ def configure(preset, game_dir, build_root):
+@@ -33,6 +34,7 @@ PORTABLE_TESTS = [
+     "tools/recomp/tests/test_shaders.py", "tools/recomp/tests/test_translate_config.py",
+     "tools/recomp/tests/test_translate_insns.py", "tools/recomp/tests/test_jumptables.py",
+     "tools/recomp/tests/test_translate_driver.py",
++    "tools/recomp/tests/test_compact_entries.py",
+     "tools/recomp/tests/test_translate_seh.py",
+     "tools/recomp/tests/test_translate_imports.py",
+     "tools/recomp/tests/test_translate_vector.py",
+@@ -56,12 +58,17 @@ def configure(preset, game_dir, build_root):
      return build_dir
  
  
@@ -8041,7 +8252,7 @@ index 0aea3f4..e3b074d 100644
  
  
  def mods_targets(game_dir):
-@@ -163,9 +169,13 @@ def main():
+@@ -163,9 +170,13 @@ def main():
      group.add_argument("--compile-only", action="store_true", help="Build the native test binaries only")
      parser.add_argument("--preset", default=build_py.default_preset())
      parser.add_argument("--jobs", type=int, default=min(os.cpu_count() or 2, 8))
@@ -8055,7 +8266,7 @@ index 0aea3f4..e3b074d 100644
      if not args.game_dir.is_absolute() or not (args.game_dir / "game.toml").is_file():
          parser.error("--game-dir must be an absolute directory holding game.toml: %s" % args.game_dir)
      cfg = build_py.game_config.load(args.game_dir)
-@@ -188,7 +198,7 @@ def main():
+@@ -188,7 +199,7 @@ def main():
          elif args.integration:
              integration(env, args.game_dir, build_root)
          elif args.native or args.compile_only:
@@ -9903,3 +10114,146 @@ index 0000000..b744302
 +           (after - before) / 1048576.0);
 +    return 0;
 +}
+diff --git a/tools/recomp/tests/test_compact_entries.py b/tools/recomp/tests/test_compact_entries.py
+new file mode 100644
+index 0000000..b167798
+--- /dev/null
++++ b/tools/recomp/tests/test_compact_entries.py
+@@ -0,0 +1,106 @@
++"""Execute compact entry dispatch, including nested hooks and separate CPUs."""
++import json
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++
++import pytest
++
++HERE = Path(__file__).resolve().parent
++ROOT = HERE.parents[2]
++sys.path.insert(0, str(HERE))
++from test_translate_driver import T, synthetic_image, translate_entry_fixture
++
++
++def test_compact_entries_preserve_calls_jumps_and_nested_hooks(tmp_path, monkeypatch):
++    root, alternate, caller = 0x00401000, 0x00401005, 0x00401100
++    code = bytes.fromhex('b80b000000 83c003 c3')
++    call = b'\xe8' + (alternate - caller - 5).to_bytes(4, 'little', signed=True) + b'\xc3'
++    image = synthetic_image({root: code, caller: call})
++    monkeypatch.setattr(T, 'RESUMABLE_STACKS', False)
++    text = translate_entry_fixture(tmp_path, monkeypatch, image,
++                                   {root: code, caller: call},
++                                   config={'translate': {'compact_entries': True}})
++    out = tmp_path / 'gen'
++    symbols = json.loads((out / 'symbols.json').read_text())['functions']
++    assert {int(row['addr'], 16) for row in symbols} >= {root, alternate, caller}
++    assert 'void entry_00401000(X86 *c)' in text
++    assert 'void fn_00401005(X86 *c)' not in text
++    assert 'case 0x401005u: goto L_00401005;' in text
++    table = (out / 'table.c').read_text()
++    assert table.count('    entry_00401000,') == 4  # both entries in base and raw tables
++    compiler = shutil.which('clang')
++    if not compiler:
++        pytest.fail('clang is required for the requested compact-dispatch execution check')
++    (out / 'thunks.h').write_text('int recomp_run_thunk(X86 *, uint32_t);\n')
++    harness = out / 'check.c'
++    harness.write_text(r'''
++#include <assert.h>
++#include <pthread.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include "funcs.h"
++static uint8_t arena[65536];
++uint8_t *g_mem = arena;
++RecompDirty g_dirty[RECOMP_DIRTY_SLOTS];
++uint32_t g_dirty_count;
++uint32_t g_watch_base, g_watch_len, recomp_frame_watch;
++const int recomp_profile_enabled = 0;
++const int recomp_resumable_stacks = 0;
++void recomp_callback_return(X86 *c) { abort(); }
++void recomp_profile_push(uint32_t i) { (void)i; }
++void recomp_profile_pop(void) {}
++void recomp_frame_changed(X86 *c,uint32_t t,uint32_t a,uint32_t b) { abort(); }
++void recomp_watch_hit(uint32_t a,uint32_t n,uint64_t v) { abort(); }
++void recomp_null_access(uint32_t a,int write) { abort(); }
++int32_t recomp_module_lookup(uint32_t t) { return -1; }
++int recomp_module_is_call_return(uint32_t t) { return 0; }
++int recomp_module_call(X86 *c,uint32_t t) { return 0; }
++void recomp_shim_call(X86 *c,uint32_t t) { abort(); }
++uint32_t recomp_seh_pending_target(void) { return 0; }
++void recomp_seh_intercept(X86 *c,uint32_t t) { abort(); }
++int recomp_run_thunk(X86 *c,uint32_t t) { return 0; }
++void recomp_unknown_call(X86 *c,uint32_t t) { abort(); }
++int interp_call(X86 *c,uint32_t t) { return 0; }
++void discovery_note(const char *s,uint32_t t,uint32_t f) { abort(); }
++void discovery_write(void) { abort(); }
++static void reset(X86 *c, uint32_t esp, uint32_t eax) {
++    memset(c,0,sizeof(*c)); c->r[4]=esp; c->r[0]=eax; wr32(esp,0xdeadbeefu);
++}
++static void hook(X86 *c,uint32_t index) {
++    X86 nested; reset(&nested,c->r[4]+64,7);
++    fn_00401000(&nested);
++    assert(nested.r[0]==14 && recomp_dispatch_entry==0);
++    recomp_base_call(c,index);  /* must reselect the original alternate entry */
++}
++static void *worker(void *arg) {
++    uint32_t id=(uint32_t)(uintptr_t)arg, stack=0x1000+id*256;
++    X86 cpu;
++    for(uint32_t i=0;i<20000;++i) {
++        reset(&cpu,stack,i);
++        recomp_call(&cpu,0x00401005u);
++        assert(cpu.r[0]==i+3 && cpu.r[4]==stack+4 && cpu.eip==0xdeadbeefu);
++        reset(&cpu,stack,7); fn_00401000(&cpu); assert(cpu.r[0]==14);
++        reset(&cpu,stack,7); recomp_jump(&cpu,0x00401005u); assert(cpu.r[0]==10);
++        reset(&cpu,stack,7); recomp_raw_call(&cpu,recomp_index_of(0x00401100u));
++        assert(cpu.r[0]==10 && cpu.r[4]==stack+4 && recomp_dispatch_entry==0);
++    }
++    return NULL;
++}
++int main(void) {
++    uint32_t alt=(uint32_t)recomp_index_of(0x00401005u);
++    assert(recomp_base_ptrs[alt]==recomp_base_ptrs[recomp_index_of(0x00401000u)]);
++    recomp_hook_ptrs[alt]=hook; recomp_hooked[alt]=1;
++    pthread_t threads[2];
++    for(uintptr_t i=0;i<2;++i) assert(pthread_create(&threads[i],NULL,worker,(void*)i)==0);
++    for(int i=0;i<2;++i) assert(pthread_join(threads[i],NULL)==0);
++    puts("compact dispatch passed"); return 0;
++}
++''')
++    binary = out / 'check'
++    subprocess.run([compiler, '-std=c11', '-O1', '-pthread', '-I'+str(out),
++                    '-I'+str(ROOT / 'runtime'), *map(str, out.glob('chunk_*.c')),
++                    str(out / 'table.c'), str(harness), '-lm', '-o', str(binary)], check=True)
++    result = subprocess.run([str(binary)], text=True, capture_output=True, check=True, timeout=30)
++    assert result.stdout.strip() == 'compact dispatch passed'
+diff --git a/docs/compact-entries.md b/docs/compact-entries.md
+new file mode 100644
+index 0000000..ca2d1b0
+--- /dev/null
++++ b/docs/compact-entries.md
+@@ -0,0 +1,25 @@
++# Compact translated entry adapters
++
++`[translate] compact_entries = true` is an opt-in for an image with many
++alternate entry points. The address index and original instruction bodies stay
++unchanged. A parent body has one adapter instead of one native/Wasm function
++for every internal entry. Direct calls expand to a selector and that adapter;
++indexed calls deliver the original guest address through `recomp_base_call`
++or `recomp_raw_call`.
++
++The selector belongs to the host thread, and the adapter copies and clears it
++before entering the original body. There is no scheduler operation between
++selecting and consuming it. Nested calls, runtime hooks and independent guest
++threads therefore cannot overwrite an active body's selected continuation.
++No field is added to the X86 state, and no guest address becomes a host pointer.
++
++Runtime hooks must use the indexed delivery helpers instead of invoking an
++element of `recomp_base_ptrs` or `recomp_raw_ptrs` directly. Ordinary builds
++retain their existing adapters. Auxiliary modules retain their current tables.
++Static override headers are explicitly rejected with this opt-in configuration.
++
++The execution regression exercises direct and indirect alternate entries,
++jumps, return stacks, nested runtime hooks, raw delivery and two host threads.
++An actual game build must also compare the complete guest entry index before
++and after regeneration, and verify menus and match loading. A smaller Wasm
++module or a simulator compile does not establish physical iPhone gameplay.

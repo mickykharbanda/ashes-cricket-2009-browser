@@ -2,8 +2,20 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>@TITLE@</title>
+<!-- Added to the Home Screen, the game opens without Safari's bars: the only fullscreen an
+     iPhone gives a page. Android and desktop Chrome read the manifest (fullscreen, landscape),
+     iOS reads the apple-* tags. The manifest lives one level up at /ashes/ so a new engine
+     build does not strand an installed icon on the old one; start_url is /ashes/play/, which
+     always redirects to the current build. -->
+<link rel="manifest" href="/ashes/manifest.json">
+<link rel="apple-touch-icon" href="/ashes/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ashes '09">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#070b08">
 <style>
   :root { color-scheme: dark; font: 15px/1.5 system-ui, sans-serif; background: #101217; color: #e6e8ee; }
   * { box-sizing: border-box; }
@@ -21,6 +33,21 @@
   h1 { font-size: 24px; line-height: 1.25; margin: 0 0 12px; }
   p { color: #aeb7c7; margin: 0 0 24px; }
   #message { margin: 16px 0 0; font-size: 14px; }
+  /* The iPhone steps are the whole page, not a card inside it: this is all there is to do here,
+     and on a phone a boxed panel just wastes the width. Same shape as the Cricket 07 gate. */
+  #home-gate { width: min(100%, 460px); text-align: center; }
+  #gate-icon { width: 92px; height: 92px; border-radius: 20px; margin: 0 0 22px; }
+  #home-gate h1 { font-size: 22px; margin: 0 0 10px; }
+  #home-gate .gate-sub { margin: 0 0 26px; }
+  #home-gate ol { margin: 0; padding: 0; list-style: none; counter-reset: step;
+    display: grid; gap: 18px; text-align: left; font-size: 15px; }
+  #home-gate li { counter-increment: step; line-height: 1.5; display: grid;
+    grid-template-columns: 30px 1fr; gap: 14px; align-items: start; }
+  #home-gate li::before { content: counter(step); display: grid; place-items: center;
+    width: 30px; height: 30px; border-radius: 50%; background: #1b2a20; color: #cfe3d6;
+    font-size: 14px; font-weight: 600; }
+  #home-gate .gate-note { margin: 28px 0 0; font-size: 13px; text-align: center; }
+  #home-gate .ic { width: 17px; height: 17px; vertical-align: -3px; }
   #input-hints { color: #aeb7c7; font-size: 13px; text-align: center; margin: 12px 0 0; max-width: 900px; }
   iframe { display: block; border: 0; background: #000; width: min(1280px, calc(100vw - 48px), calc((100vh - 160px) * var(--ar))); aspect-ratio: var(--ar); }
   [hidden] { display: none !important; }
@@ -31,13 +58,27 @@
 </style>
 </head>
 <body>
-<header><a href="/ashes/">← Back</a><strong>@TITLE@</strong><button id="help" aria-expanded="true">Controls</button><button id="fullscreen">Fullscreen ⛶</button><button id="stop" hidden>Stop game</button></header>
+<header><a href="/ashes/">← Back</a><strong>@TITLE@</strong><button id="help" aria-expanded="false">Controls</button><button id="fullscreen">Fullscreen ⛶</button><button id="stop" hidden>Stop game</button></header>
 <main>
   <section class="card" id="welcome">
     <h1>@TITLE@</h1>
-    <p>Click Start to play. Game files download automatically. Your saves stay in this browser. The first launch can take several minutes. Use Chrome or Edge with WebGPU. Touch controls appear on supported phones.</p>
+    <p>The game downloads itself as you play. Chrome or Edge.</p>
     <button class="primary" id="start">Start game</button>
     <p id="message" role="status" aria-live="polite"></p>
+  </section>
+  <!-- iPhone Safari gives a page no fullscreen at all; the Home Screen is the only route to one,
+       and a Home Screen app keeps its own storage. So an iPhone gets these steps INSTEAD of the
+       Start button: downloading the game in the tab would make it download a second time later. -->
+  <section id="home-gate" hidden>
+    <img id="gate-icon" src="/ashes/icon-192.png" width="192" height="192" alt="">
+    <h1 id="gate-title">Add Ashes to your Home Screen</h1>
+    <p class="gate-sub" id="gate-sub">On iPhone the game plays fullscreen only from the Home Screen.</p>
+    <ol id="home-steps">
+      <li><span>Tap <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg> or <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/></svg> next to the address, then <b>Share</b> (or tap <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg> if Safari shows it).</span></li>
+      <li><span>Tap <b>Add to Home Screen</b> (under <b>More</b> if it isn’t listed).</span></li>
+      <li><span>Open <b>Ashes ’09</b> from your Home Screen and turn your phone sideways.</span></li>
+    </ol>
+    <p class="gate-note" id="gate-note">Not on an iPhone? <a href="/ashes/play/?device=pc">Play here instead</a>.</p>
   </section>
   <div id="stage" hidden></div>
   <p id="input-hints" role="status" aria-live="polite" hidden></p>
@@ -109,6 +150,24 @@ startButton.addEventListener("click", async () => {
         stopButton.hidden = false;
         hints.hidden = false;
         stopButton.focus();
+        watchFrame(frame);
+        // ?diag reports what the frame actually did. Loading runtime.html on its own renders
+        // correctly on iOS while the SAME document inside this iframe comes up blank white, so
+        // the question is whether the frame navigates at all and what the page can see.
+        if (new URLSearchParams(location.search).has('diag')) {
+          const say = t => { message.textContent = t; };
+          let loaded = false;
+          frame.addEventListener('load', () => { loaded = true; });
+          frame.addEventListener('error', () => say('frame fired error'));
+          setTimeout(() => {
+            let inner = 'unreadable';
+            try {
+              const d = frame.contentDocument;
+              inner = d ? `${d.readyState} url=${d.URL} body=${d.body ? d.body.childElementCount : 'none'} bg=${d.body ? getComputedStyle(d.body).backgroundColor : '-'}` : 'null document';
+            } catch (e) { inner = 'threw ' + e.name; }
+            say(`isolated=${crossOriginIsolated} gpu=${!!navigator.gpu} sab=${typeof SharedArrayBuffer !== 'undefined'} load=${loaded} | ${inner}`);
+          }, 6000);
+        }
       });
     });
   } catch (error) {
@@ -149,12 +208,101 @@ window.addEventListener("message", event => {
 
 const help = document.getElementById('help');
 function showHelp(show) {document.body.classList.toggle('help-hidden', !show); help.setAttribute('aria-expanded', String(show));}
-try {showHelp(localStorage.getItem('ashes-help-hidden') !== '1');} catch {}
+// The keyboard panel is off until it is asked for. It was the first thing on the page and the
+// one thing nobody read; the game shows its own prompts, and the Controls button is right there.
+// Hide it BEFORE reading the preference: localStorage throws in Lockdown Mode and with site
+// data blocked, and when the whole line sat inside the try that threw, nothing ran and the
+// panel stayed open - which is how a phone still showed the whole keyboard list.
+// A touchscreen has no keyboard, so a list of keyboard shortcuts is nothing but clutter there.
+// Take the panel and its button out of the page entirely rather than hiding them: hidden is
+// one broken stylesheet or one thrown localStorage call away from being visible again, which
+// is exactly what kept happening.
+const TOUCH = matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints > 0;
+if (TOUCH) {
+  document.getElementById('controls')?.remove();
+  document.getElementById('help')?.remove();
+  document.body.classList.add('help-hidden');
+} else {
+  showHelp(false);
+  try {if (localStorage.getItem('ashes-help-hidden') === '0') showHelp(true);} catch {}
+}
 help.addEventListener('click', () => {const show = document.body.classList.contains('help-hidden'); showHelp(show); try {localStorage.setItem('ashes-help-hidden', show ? '0' : '1');} catch {}});
+// A phone that cannot hold this engine does not report an error: the browser kills the frame's
+// process and leaves a WHITE RECTANGLE inside our stage, which is what people were staring at.
+// The frame's window is gone once that happens, so poll for it and say what went wrong instead.
+function watchFrame(frame) {
+  const started = Date.now();
+  let sawContent = false;
+  const timer = setInterval(() => {
+    // Three ways this frame can be wrong, and only one of them is detectable by reading it:
+    // the process dies (window gone), the document loads empty, or the navigation fails and
+    // leaves an opaque page we are not allowed to touch at all. The first version only caught
+    // the first, so a white rectangle sat there untouched. Judge it by the one thing that is
+    // always true of a working frame instead: it puts SOMETHING in its body almost at once.
+    try {
+      const d = frame.contentWindow && frame.contentWindow.document;
+      if (d && d.body && d.body.childElementCount > 0) sawContent = true;
+    } catch { /* unreadable: treat exactly like empty */ }
+    if (sawContent) return;
+    if (Date.now() - started < 20000) return;
+    clearInterval(timer);
+    stage.hidden = true;
+    frame.remove();
+    welcome.hidden = false;
+    stopButton.hidden = true;
+    document.getElementById('start').hidden = true;
+    // Say what is true -- the game did not start -- rather than naming a cause we have not
+    // established. It may be memory, it may be the graphics the browser can reach.
+    message.innerHTML = 'The game could not start on this device. Ashes needs a computer '
+      + 'for now \u2014 it is a much bigger game than the others here. '
+      + '<a href="/mobile/#download">Micky\u2019s Games for Android</a> \u00b7 '
+      + '<a href="/ashes/">Back to Ashes</a>';
+  }, 4000);
+  window.addEventListener('pagehide', () => clearInterval(timer), { once: true });
+}
 async function fullscreen(){try{if(document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen(); frame?.contentWindow.focus();}catch(error){message.textContent='Fullscreen is unavailable in this browser.';}}
 window.ashesFullscreen = fullscreen;
 window.ashesFullscreenActive = () => !!document.fullscreenElement;
 window.ashesEnterFullscreen = () => document.fullscreenElement ? Promise.resolve() : document.documentElement.requestFullscreen({navigationUI:'hide'});
+// Which screen this visit gets. The DEVICE decides: an iPhone always gets the Home Screen steps,
+// whatever was picked on the landing page, because Safari gives a page no fullscreen and picking
+// "PC" on a phone cannot change that. ?device=ios only ADDS the steps elsewhere, so the iPhone
+// card can show them from a laptop. Opened FROM the Home Screen there is nothing left to add.
+(function(){
+  var ua=navigator.userAgent||'';
+  var ios=/iPhone|iPad|iPod/i.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1);
+  var installed=matchMedia('(display-mode: standalone)').matches||matchMedia('(display-mode: fullscreen)').matches||navigator.standalone===true;
+  var params=new URLSearchParams(location.search);
+  var asked=params.get('device');
+  // ?nogate lets us try the engine on an iPhone anyway, to find out what fails there besides
+  // memory. Same escape hatch Cricket 07 keeps. Not linked from anywhere.
+  var gate=(ios || asked==='ios') && !params.has('nogate');
+  if(gate && !installed){
+    // On a real iPhone there is no "play here instead" to offer: that is the whole point.
+    if(ios) document.getElementById('gate-note').hidden=true;
+    document.getElementById('home-gate').hidden=false;
+    document.getElementById('welcome').hidden=true;
+    // Nothing is running, so Controls and Fullscreen have nothing to act on. Back is the only
+    // button that means anything on this screen, and the keyboard panel is hidden outright
+    // rather than left to the saved preference - a phone has no keyboard to list.
+    document.getElementById('help').hidden=true;
+    document.getElementById('fullscreen').hidden=true;
+    document.body.classList.add('help-hidden');
+    // Added to the Home Screen the game still does not run: Safari kills the frame while it
+    // loads 342 MB of WebAssembly, which is what left people staring at a white rectangle.
+    // Until the engine fits, say so here rather than walk someone through installing it.
+    // Flip IOS_READY to true when a phone-sized build exists and the steps come back.
+    var IOS_READY=false;
+    if(!IOS_READY){
+      document.getElementById('gate-title').textContent='Coming soon on iPhone';
+      document.getElementById('gate-sub').textContent='Ashes needs more memory than an iPhone will give a web page today. We are working on a smaller build. It plays now on a computer, and on Android inside Micky’s Games.';
+      document.getElementById('home-steps').hidden=true;
+      document.getElementById('gate-note').innerHTML='<a href="/mobile/#download">Get Micky’s Games for Android</a> &middot; <a href="/ashes/play/?device=pc">Play on a computer</a>';
+      document.getElementById('gate-note').hidden=false;
+      return;
+    }
+  }
+})();
 document.getElementById('fullscreen').addEventListener('click',fullscreen);
 window.addEventListener('keydown',e=>{if(e.altKey && e.key==='Enter'){e.preventDefault();fullscreen();}});
 document.addEventListener('fullscreenchange',()=>{document.getElementById('fullscreen').textContent=document.fullscreenElement?'Exit fullscreen ⛶':'Fullscreen ⛶'; try {frame?.contentDocument?.dispatchEvent(new Event('fullscreenchange'));} catch {}});

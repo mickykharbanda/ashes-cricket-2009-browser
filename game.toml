@@ -18,6 +18,9 @@ guest_size = 0x60000000
 
 [translate]
 chunk_bytes = 1048576
+# Preserve every guest entry while sharing its parent adapter. This reduces
+# WebKit startup function metadata; original instruction bodies stay intact.
+compact_entries = true
 # Original stack-dispatch stubs return into different guest continuations.
 resumable_stacks = true
 listings = "analysis/native-inputs/Cricket2009.exe"
@@ -78,7 +81,16 @@ rows = ["window", "performance_overlay", "controls"]
 
 [launcher]
 title = "Ashes Cricket 2009"
+# Download the game once, behind a loading screen, instead of fetching pieces of the
+# 1.96 GB archive mid-play. Same shape as Cricket 07 and Brian Lara: one wait, then it
+# plays from browser storage with no stalls, and later visits start straight away.
+# NOTE: holding at streaming until the download-first path is actually tested end to
+# end. Switching how the game loads while people are already hitting failures is the
+# wrong risk; flip to false and re-test when there is time to watch a 2 GB download.
 stream_assets = true
+# Headroom so a download that cannot fit fails fast with "not enough browser storage"
+# rather than filling the quota to the brim and dying near the end.
+min_free_mb = 256
 
 [setup]
 required_dirs = ["final"]
