@@ -55,7 +55,8 @@ def main():
         snippet.write_text('''async (page) => {
   if (FIRST) await page.bringToFront();
   const frames = page.frames();
-  const game = frames.find(f => /\\/ashes2009\\/runtime\\.html(?:[?#]|$)/.test(f.url()));
+  const game = frames.find(f => /\\/ashes2009\\/runtime\\.html(?:[?#]|$)/.test(f.url()))
+    || (/\\/ashes2009\\/mobile(?:\\.html)?(?:[?#]|$)/.test(page.url()) ? page.mainFrame() : null);
   if (!game || !/^http:\\/\\/(?:localhost|127\\.0\\.0\\.1):/.test(page.url()))
     throw new Error("The isolated local Ashes runtime is not open");
   await game.locator("#canvas").focus();

@@ -8,6 +8,15 @@
   <link rel="stylesheet" href="/cricket07/fonts.css">
   <link rel="stylesheet" href="/cricket07/style.css">
   <link rel="stylesheet" href="/cricket07/cricket-choose.css">
+  <link rel="apple-touch-icon" href="/ashes/apple-touch-icon.png">
+  <!-- Three options is one more than Cricket 07 offers, and on a phone the card grows past the
+       screen: the shared stylesheet lets it overflow, so the closing button and the note below
+       the options were unreachable. Keep the card inside the viewport and let it scroll. -->
+  <style>
+    #choose-dialog { max-height: calc(100dvh - 24px); }
+    .choose-card { max-height: calc(100dvh - 24px); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  </style>
+  <script src="/ashes/ashes-choose.js?v=mobile-split-1" defer></script>
 
 <link rel="stylesheet" href="/email-gate.css"><script src="/email-gate.js" defer></script></head>
 <body>
@@ -35,12 +44,13 @@
         </div>
       </div>
     </section>
-<section class="get-section" id="platforms"><div class="wrap section"><div class="section-intro"><h2>Back for the Ashes.</h2><p>The original PC game, running in your browser.</p></div><div class="get-grid"><a class="get-card" href="/ashes/play/"><h3>Play on your computer</h3><p>Open Chrome or Edge on Mac or Windows. Game files download automatically, with no folder to select. A keyboard and graphics acceleration are required.</p><span class="card-action">Play Ashes Cricket 2009 ↗</span></a><div class="get-card"><h3>Browser beta</h3><p>A full five-over match has been completed in Chrome. Performance is still being improved. Phone gameplay is being tested.</p></div><div class="get-card card-yellow"><h3>Your match, your screen</h3><p>Use the fullscreen button and the Ashes control instructions beside the game. Saves stay in this browser.</p></div></div></div></section>    <section class="faq-section wrap section" id="faq" aria-labelledby="faq-title">
+<section class="get-section" id="platforms"><div class="wrap section"><div class="section-intro"><h2>Back for the Ashes.</h2><p>The original PC game, running in your browser.</p></div><div class="get-grid"><a class="get-card" data-direct href="/ashes/play/?device=pc"><h3>PC or Mac</h3><p>Plays in Chrome or Edge. Nothing to install.</p><span class="card-action">Play now ↗</span></a><div class="get-card"><h3>iPhone or iPad</h3><p>Coming soon. The engine is still too big for an iPhone to load.</p><span class="card-action">Not ready yet</span></div><a class="get-card card-yellow" href="/mobile/#download"><h3>Android</h3><p>Get the app. It installs the game and plays it.</p><span class="card-action">Get Micky’s Games ↓</span></a></div></div></section>    <section class="faq-section wrap section" id="faq" aria-labelledby="faq-title">
       <h2 id="faq-title">Before the first ball.</h2>
       <div class="faq-list">
         <details><summary>Do I need to choose game files?</summary><p>The files download automatically and stay in the browser you used to install them.</p></details>
         <details><summary>What are the keyboard controls?</summary><p>Use arrows to browse, Enter to select and Esc to go back. When batting, left arrow defends, down arrow attacks and right arrow plays a lofted shot. The player has Ashes-specific instructions, with delivery and fielding prompts shown in the game.</p></details>
-        <details><summary>Which modes can I play?</summary><p>This browser beta offers solo play. Mobile gameplay is still being tested.</p></details>
+        <details><summary>Which modes can I play?</summary><p>This browser beta offers solo play.</p></details>
+        <details><summary>Can I play on my phone?</summary><p>Yes. Android: get Micky’s Games. iPhone: add it to your Home Screen from Safari. Either way the first launch downloads the game, so stay on Wi-Fi.</p></details>
       </div>
     </section>
   </main>

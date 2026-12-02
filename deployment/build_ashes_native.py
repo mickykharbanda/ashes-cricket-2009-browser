@@ -39,6 +39,18 @@ def main():
     if stamp['sha256'] != engine_sha:
         raise ValueError('The engine does not match its finalized build stamp')
     build_id = engine_sha[:12]
+    mobile_manifest = runtime / 'mobile-split.json'
+    mobile = json.loads(mobile_manifest.read_text()) if mobile_manifest.is_file() else None
+    if mobile:
+        if mobile['originalSha256'] != engine_sha:
+            raise ValueError('Mobile modules do not match the desktop engine')
+        for item in mobile['files']:
+            path = runtime / item['file']
+            if sha(path) != item['sha256'] or path.stat().st_size != item['bytes']:
+                raise ValueError('Mobile artifact verification failed: ' + item['file'])
+        # A mobile bootstrap changes the runtime even when desktop code stays
+        # identical. Keep immutable release URLs distinct for both variants.
+        build_id = hashlib.sha256((engine_sha + sha(mobile_manifest)).encode()).hexdigest()[:12]
     if not (base / 'mobile/release.json').is_file():
         raise ValueError('The reviewed full-site baseline is missing')
     if not out.exists():
@@ -47,7 +59,7 @@ def main():
     game_out.mkdir(exist_ok=True)
     templates = ROOT / 'hosting/ashes-native'
     for f in templates.iterdir():
-        if f.is_file() and f.name not in ('sw.js', 'player.html', 'home-card.html', 'README.md'):
+        if f.is_file() and f.name not in ('sw.js', 'player.html', 'home-card.html', 'README.md', 'launch.html'):
             shutil.copy2(f, game_out / f.name)
 
     sys.path.insert(0, str(recomp / 'kit/tools'))
@@ -73,6 +85,12 @@ def main():
     engine = release / 'ashes2009'
     for name in ('Ashes2009Native.js',):
         shutil.copy2(runtime / name, engine / name)
+    if mobile:
+        shutil.copy2(runtime / 'Ashes2009Mobile.js', engine / 'Ashes2009Mobile.js')
+        shutil.copy2(mobile_manifest, engine / 'mobile-split.json')
+        standalone = (runtime / 'mobile.html').read_text()
+        standalone = standalone.replace('@APP@', 'Ashes2009Native').replace('@TITLE@', 'Ashes Cricket 2009')
+        (engine / 'mobile.html').write_text(standalone)
     for name in ('index.html', 'runtime.html', 'input-hints.js', 'touch-controls.js'):
         source = runtime / name if (runtime / name).is_file() else recomp / 'kit/web/player' / name
         text = source.read_text()
@@ -138,16 +156,16 @@ def main():
         buffer.clear()
         refs.clear()
 
-    def add_file(url, path, original=None, encoding=None):
+    def add_file(url, path, original=None, encoding=None, limit=LIMIT):
         original = original or path
         segments = []
         with path.open('rb') as f:
-            while data := f.read(LIMIT - len(buffer)):
+            while data := f.read(limit - len(buffer)):
                 ref = {'pack': None, 'offset': len(buffer), 'length': len(data)}
                 segments.append(ref)
                 refs.append(ref)
                 buffer.extend(data)
-                if len(buffer) == LIMIT:
+                if len(buffer) == limit:
                     flush()
         entry = {'size': original.stat().st_size, 'sha256': sha(original),
                  'type': mimetypes.guess_type(original.name)[0] or 'application/octet-stream',
@@ -166,7 +184,27 @@ def main():
                 shutil.copyfileobj(src, encoder, 1024 * 1024)
         wasm_url = f'/ashes/play/{build_id}/ashes2009/Ashes2009Native.wasm'
         add_file(wasm_url, compressed, runtime / 'Ashes2009Native.wasm', 'gzip')
+        if mobile:
+            mobile_wasm = runtime / 'Ashes2009Mobile.wasm'
+            mobile_compressed = Path(temporary) / 'mobile-engine.gz'
+            with mobile_wasm.open('rb') as src, mobile_compressed.open('wb') as dst:
+                with gzip.GzipFile(filename='', mode='wb', fileobj=dst, mtime=0, compresslevel=6) as encoder:
+                    shutil.copyfileobj(src, encoder, 1024 * 1024)
+            add_file(f'/ashes/play/{build_id}/ashes2009/Ashes2009Mobile.wasm',
+                     mobile_compressed, mobile_wasm, 'gzip')
         flush()
+        if mobile:
+            # Compile small modules on demand without making thousands of CDN
+            # round trips. Their independent gzip streams share verified 4 MiB
+            # transport packs, while the loader receives one decoded module.
+            for code in sorted((runtime / 'code').glob('*.wasm')):
+                compressed_code = Path(temporary) / 'code.gz'
+                with code.open('rb') as src, compressed_code.open('wb') as dst:
+                    with gzip.GzipFile(filename='', mode='wb', fileobj=dst, mtime=0, compresslevel=6) as encoder:
+                        shutil.copyfileobj(src, encoder, 1024 * 1024)
+                add_file(f'/ashes/play/{build_id}/ashes2009/code/{code.name}',
+                         compressed_code, code, 'gzip', limit=4 * 1024 * 1024)
+            flush()
     # Verify every new virtual file after reconstruction, including gzip and
     # slices whose first/last bytes share a pack with a different file.
     verified = []
@@ -193,24 +231,49 @@ def main():
     text = json.dumps(manifest, separators=(',', ':'))
     manifest_path.write_text(text)
     (game_out / 'play/sw.js').write_text('// Manifest ' + hashlib.sha256(text.encode()).hexdigest() + '\n' + (templates / 'sw.js').read_text())
-    (game_out / 'release.json').write_text(json.dumps({'build': build_id, 'engineSha256': engine_sha,
-                                                    'player': f'/ashes/play/{build_id}/ashes2009/'}, indent=2))
+    release_info = {'build': build_id, 'engineSha256': engine_sha,
+                    'player': f'/ashes/play/{build_id}/ashes2009/'}
+    if mobile:
+        release_info['mobilePlayer'] = f'/ashes/play/{build_id}/ashes2009/mobile.html'
+        release_info['mobile'] = {'primaryBytes': (runtime / 'Ashes2009Mobile.wasm').stat().st_size,
+                                  'codeModules': len(list((runtime / 'code').glob('*.wasm'))),
+                                  'functionsPreserved': mobile['functionsPreserved']}
+    (game_out / 'release.json').write_text(json.dumps(release_info, indent=2))
+    # A stable 200 page selects the current variant. Cached HTTP redirects
+    # previously stranded returning visitors on an older immutable engine.
+    (game_out / 'play/index.html').write_text((templates / 'launch.html').read_text())
     (game_out / 'CREDITS.txt').write_text('Ashes Cricket 2009 © Codemasters / Transmission Games.\nIndependent browser port. Original game materials retain their ownership.\n\nUpstream runtime notices:\n\n' + (recomp / 'kit/NOTICE').read_text() + '\n' + (recomp / 'kit/LICENSE').read_text())
     headers = out / '_headers'
     h = headers.read_text()
     if '/ashes/play/*' not in h:
         h += '\n/ashes/play/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n  Cross-Origin-Resource-Policy: same-origin\n  Cache-Control: no-cache\n/ashes/packs/*\n  Cache-Control: public, max-age=31536000, immutable\n/ashes/pack-manifest.json\n  Cache-Control: no-cache\n/ashes/release.json\n  Cache-Control: no-cache\n'
+    # `/ashes/play` and `/ashes/play/` are the only two addresses that are meant to move: they
+    # redirect to whichever build is current, and the Android app's Ashes tile opens the second
+    # one. A browser that cached the redirect keeps following it to the PREVIOUS engine, which is
+    # how a published improvement can go unseen. The versioned target it names is immutable, so
+    # there is nothing to gain by caching the hop itself.
+    if '\n/ashes/play\n' not in h:
+        h += '\n/ashes/play\n  Cache-Control: no-store\n/ashes/play/\n  Cache-Control: no-store\n'
     headers.write_text(h)
     redirects = out / '_redirects'
     lines = [v for v in redirects.read_text().splitlines()
              if not v.startswith(('/ashes/play ', '/ashes/play/ '))]
-    target = f'/ashes/play/{build_id}/ashes2009/'
-    redirects.write_text('\n'.join(lines) + f'\n/ashes/play {target} 302\n/ashes/play/ {target} 302\n')
+    redirects.write_text('\n'.join(lines) + '\n')
     card = (templates / 'home-card.html').read_text().strip()
     for name in ('index.html', 'home/index.html'):
         home = out / name
         if home.is_file():
             value = home.read_text()
+            if 'class="row ashes-native-bio"' in value:
+                # The baseline already carries a card from an earlier release. Refresh its wording
+                # instead of leaving whatever it said then, which is how the home page kept telling
+                # phone visitors the game was for Chrome on a computer.
+                import re as _re
+                updated = _re.sub(r'<a class="row ashes-native-bio".*?</a>', lambda m: card,
+                                  value, count=1, flags=_re.S)
+                if updated != value:
+                    home.write_text(updated)
+                continue
             if 'class="row ashes-native-bio"' not in value:
                 marker = '<section class="boardcard"'
                 if marker not in value:

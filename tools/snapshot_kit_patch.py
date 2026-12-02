@@ -10,7 +10,9 @@ KIT = ROOT / 'kit'
 BASE = '560a8a8'
 ADDED = ('web/player/diagnostics.js', 'web/player/touch-controls.js', 'cmake/WasmTailTests.cmake',
          'tools/recomp/tests/write_tail_fixture.py', 'tools/recomp/tests/verify_tail_fixture.py',
-         'tools/recomp/finish_wasm.py')
+         'tools/recomp/finish_wasm.py', 'tools/recomp/split_wasm.py',
+         'tools/recomp/tests/test_split_wasm.py', 'web/player/split-loader.js',
+         'platform/tests/web_memory_tests.cpp')
 
 
 def main():

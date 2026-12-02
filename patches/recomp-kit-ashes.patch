@@ -3027,6 +3027,100 @@ index 8bc24e5..fa43881 100644
  
      // Five malformed forms for each of the five verbs. The categories the
      // brief names are missing operand, non-integer, unknown enum, extra token
+diff --git a/platform/CMakeLists.txt b/platform/CMakeLists.txt
+index 1b1c534..f945891 100644
+--- a/platform/CMakeLists.txt
++++ b/platform/CMakeLists.txt
+@@ -3,6 +3,16 @@ if(WIN32)
+ else()
+   set(POP_OS_SOURCE os_posix.cpp)
+ endif()
++
++if(EMSCRIPTEN)
++  add_executable(web_memory_tests tests/web_memory_tests.cpp)
++  target_link_libraries(web_memory_tests PRIVATE recomp_platform)
++  target_link_options(web_memory_tests PRIVATE -pthread -sENVIRONMENT=node
++    -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=67108864 -sMAXIMUM_MEMORY=2147483648
++    -sEXIT_RUNTIME=1)
++  set_target_properties(web_memory_tests PROPERTIES
++    RUNTIME_OUTPUT_DIRECTORY ${POP_OUT} SUFFIX ".js")
++endif()
+ add_library(recomp_platform OBJECT ${POP_OS_SOURCE} env.cpp)
+ target_include_directories(recomp_platform PUBLIC ${POP_ROOT})
+ target_compile_options(recomp_platform PRIVATE ${POP_WARN_STRICT})
+diff --git a/platform/os_posix.cpp b/platform/os_posix.cpp
+index 17abe04..0750b2b 100644
+--- a/platform/os_posix.cpp
++++ b/platform/os_posix.cpp
+@@ -27,6 +27,18 @@
+ #define MAP_ANON MAP_ANONYMOUS
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++namespace {
++// A fresh sbrk interval has never belonged to malloc and is already zeroed by
++// WebAssembly. Keeping this one reservation avoids libc mmap's eager memset
++// of a large virtual arena. Other mappings retain the ordinary mmap contract.
++pthread_mutex_t initial_vm_lock = PTHREAD_MUTEX_INITIALIZER;
++void *initial_vm = nullptr;
++size_t initial_vm_capacity = 0;
++bool initial_vm_used = false;
++} // namespace
++#endif
++
+ struct OsThread {
+     pthread_t handle;
+ };
+@@ -73,10 +85,49 @@ OsThreadId os_thread_id_of(const OsThread *t) {
+ }
+ 
+ void *os_vm_reserve(size_t bytes) {
++#ifdef __EMSCRIPTEN__
++    if (!bytes || bytes > (size_t)INTPTR_MAX - 65535) {
++        errno = bytes ? ENOMEM : EINVAL;
++        return nullptr;
++    }
++    pthread_mutex_lock(&initial_vm_lock);
++    if (!initial_vm) {
++        // Emscripten sbrk uses a CAS loop, so concurrent malloc growth cannot
++        // hand us dirty/reused storage. dlmalloc supports the resulting gap.
++        void *raw = sbrk((intptr_t)(bytes + 65535));
++        if (raw != (void *)-1) {
++            initial_vm = (void *)(((uintptr_t)raw + 65535) & ~(uintptr_t)65535);
++            initial_vm_capacity = bytes;
++            initial_vm_used = true;
++        }
++        void *result = raw == (void *)-1 ? nullptr : initial_vm;
++        pthread_mutex_unlock(&initial_vm_lock);
++        return result;
++    }
++    if (!initial_vm_used && bytes <= initial_vm_capacity) {
++        // Reusing a released arena must still satisfy the zero-fill contract.
++        // Normal browser restarts tear down the whole instance instead.
++        memset(initial_vm, 0, bytes);
++        initial_vm_used = true;
++        void *result = initial_vm;
++        pthread_mutex_unlock(&initial_vm_lock);
++        return result;
++    }
++    pthread_mutex_unlock(&initial_vm_lock);
++#endif
+     void *p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+     return p == MAP_FAILED ? nullptr : p;
+ }
+ void os_vm_release(void *p, size_t bytes) {
++#ifdef __EMSCRIPTEN__
++    pthread_mutex_lock(&initial_vm_lock);
++    if (p == initial_vm) {
++        initial_vm_used = false;
++        pthread_mutex_unlock(&initial_vm_lock);
++        return;
++    }
++    pthread_mutex_unlock(&initial_vm_lock);
++#endif
+     munmap(p, bytes);
+ }
+ 
 diff --git a/runtime/cpu.cpp b/runtime/cpu.cpp
 index 06d5e2b..2f92e00 100644
 --- a/runtime/cpu.cpp
@@ -8399,10 +8493,10 @@ index 0000000..06b035f
 +if (typeof Error !== 'undefined') Error.stackTraceLimit = 256;
 diff --git a/web/player/touch-controls.js b/web/player/touch-controls.js
 new file mode 100644
-index 0000000..085061a
+index 0000000..b4448b3
 --- /dev/null
 +++ b/web/player/touch-controls.js
-@@ -0,0 +1,501 @@
+@@ -0,0 +1,506 @@
 +// On-screen controls for playing a recompiled game on a phone or tablet.
 +//
 +// The browser player is built for a keyboard and a mouse, so on a touchscreen
@@ -8452,8 +8546,8 @@ index 0000000..085061a
 +  // than a missing one, because it looks like it should work.
 +  function fromBinding(value) {
 +    if (typeof value !== 'string') return null;
-+    if (value === 'mouse_left') return { mouse: 0, label: 'TAP' };
-+    if (value === 'mouse_right') return { mouse: 2, label: 'ALT' };
++    if (value === 'mouse_left') return { mouse: 0, label: 'LMB' };
++    if (value === 'mouse_right') return { mouse: 2, label: 'RMB' };
 +    if (value === 'mouse_middle') return null;
 +    const key = value.startsWith('key:') ? value.slice(4) : null;
 +    if (!key) return null;
@@ -8461,8 +8555,8 @@ index 0000000..085061a
 +      LShift: 'ShiftLeft', RShift: 'ShiftLeft', LCtrl: 'ControlLeft', PageUp: 'PageUp',
 +      PageDown: 'PageDown', F10: 'F10' }[key] || (KEYS[key] ? key : null);
 +    if (!code) return null;
-+    const label = { Enter: 'OK', Escape: 'ESC', Space: 'SPC', Tab: 'TAB', ShiftLeft: 'SHIFT',
-+      ControlLeft: 'CTRL', PageUp: 'L1', PageDown: 'R1', F10: 'F10' }[code] || code;
++    const label = { Enter: 'ENTER', Escape: 'ESC', Space: 'SPACE', Tab: 'TAB', ShiftLeft: 'SHIFT',
++      ControlLeft: 'CTRL', PageUp: 'PGUP', PageDown: 'PGDN', F10: 'F10' }[code] || code;
 +    return { code, label };
 +  }
 +
@@ -8485,7 +8579,7 @@ index 0000000..085061a
 +      seen.add(spec.code ?? 'mouse' + spec.mouse);
 +      list.push(spec);
 +    };
-+    add(face, { code: 'Enter', label: 'OK' });
++    add(face, { code: 'Enter', label: 'ENTER' });
 +    for (const name of ['cross', 'square', 'triangle', 'circle']) add(face, fromBinding(b[name]));
 +    add(menu, { code: 'Escape', label: 'ESC' });
 +    for (const name of ['l1', 'r1', 'r2', 'select']) add(menu, fromBinding(b[name]));
@@ -8580,7 +8674,7 @@ index 0000000..085061a
 +    root.appendChild(toast);
 +
 +    const prefs = load();
-+    let stickMode = prefs.stick ?? true;
++    let stickMode = prefs.stick ?? false;
 +    let topBar = prefs.topbar ?? true;
 +    let scale = prefs.scale ?? 1;
 +    let opacity = prefs.alpha ?? 0.82;
@@ -8687,7 +8781,12 @@ index 0000000..085061a
 +      else ctx.arc(cx, cy, rx, 0, Math.PI * 2);
 +      ctx.fill(); ctx.stroke();
 +      ctx.fillStyle = pressed ? rgba(16, 20, 26, a + 0.24) : rgba(255, 255, 255, a + 0.24);
-+      ctx.font = `700 ${Math.round(Math.min(ry * 0.9, rx * 0.72))}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
++      let fontSize = Math.round(Math.min(ry * 0.9, rx * 0.72));
++      const font = () => `700 ${fontSize}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
++      ctx.font = font();
++      while (ctx.measureText(label).width > rx * 1.7 && fontSize > 10) {
++        fontSize--; ctx.font = font();
++      }
 +      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
 +      ctx.fillText(label, cx, cy + 1);
 +    }
@@ -9291,3 +9390,516 @@ index 0000000..80a5e1a
 +
 +if __name__ == '__main__':
 +    main()
+diff --git a/tools/recomp/split_wasm.py b/tools/recomp/split_wasm.py
+new file mode 100644
+index 0000000..0caca7e
+--- /dev/null
++++ b/tools/recomp/split_wasm.py
+@@ -0,0 +1,163 @@
++#!/usr/bin/env python3
++"""Split complete translated code into bounded, demand-loaded Wasm modules.
++
++No game functions are removed or interpreted. Binaryen rewrites cross-module
++calls through its shared table; the browser loader supplies cold placeholders.
++The original engine is never overwritten.
++"""
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path
++import subprocess
++
++FEATURES = ["--mvp-features", "--enable-threads", "--enable-mutable-globals",
++            "--enable-sign-ext", "--enable-nontrapping-float-to-int",
++            "--enable-bulk-memory", "--enable-reference-types",
++            "--enable-multivalue", "--enable-tail-call", "--enable-simd"]
++
++
++def uleb(value):
++    result = bytearray()
++    while True:
++        byte = value & 127
++        value >>= 7
++        result.append(byte | (128 if value else 0))
++        if not value:
++            return bytes(result)
++
++
++def read_leb(data, offset):
++    value = shift = 0
++    while True:
++        byte = data[offset]
++        offset += 1
++        value |= (byte & 127) << shift
++        if not byte & 128:
++            return value, offset
++        shift += 7
++        if shift > 63:
++            raise ValueError("Oversized LEB value")
++
++
++def code_sizes(data):
++    if data[:8] != b"\0asm\1\0\0\0":
++        raise ValueError("Expected a version-one Wasm module")
++    offset = 8
++    while offset < len(data):
++        tag = data[offset]
++        size, start = read_leb(data, offset + 1)
++        offset = start + size
++        if tag == 10:
++            count, cursor = read_leb(data, start)
++            result = []
++            for _ in range(count):
++                length, cursor = read_leb(data, cursor)
++                result.append(length)
++                cursor += length
++            if cursor != offset:
++                raise ValueError("Malformed code section")
++            return result
++    raise ValueError("No code section")
++
++
++def sha256(path):
++    value = hashlib.sha256()
++    with path.open("rb") as source:
++        for block in iter(lambda: source.read(4 * 1024 * 1024), b""):
++            value.update(block)
++    return value.hexdigest()
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--wasm", type=Path, required=True)
++    parser.add_argument("--symbols", type=Path, required=True)
++    parser.add_argument("--out", type=Path, required=True)
++    parser.add_argument("--tool", type=Path, required=True)
++    parser.add_argument("--chunk-mib", type=float, default=4)
++    args = parser.parse_args()
++    if not 0.015625 <= args.chunk_mib <= 16:
++        parser.error("Chunk budget must be between 16 KiB and 16 MiB")
++    args.out.mkdir(parents=True, exist_ok=False)
++    original = args.wasm.read_bytes()
++    sizes = code_sizes(original)
++    symbols = {}
++    for line in args.symbols.read_text().splitlines():
++        index, name = line.split(":", 1)
++        symbols[int(index)] = name
++    if set(symbols) != set(range(len(symbols))):
++        raise ValueError("The symbol map must cover contiguous function indices")
++    imports = len(symbols) - len(sizes)
++    if imports < 0:
++        raise ValueError("Symbol map and code function counts differ")
++
++    # Finalization keeps indices, but strips names. Restore synthetic names
++    # without changing any instruction, data byte, import or function index.
++    entries = bytearray(uleb(len(symbols)))
++    for index in symbols:
++        name = f"f{index}".encode()
++        entries += uleb(index) + uleb(len(name)) + name
++    subsection = b"\1" + uleb(len(entries)) + entries
++    custom = b"\4name" + subsection
++    named = args.out / "input-named.wasm"
++    with named.open("wb") as target:
++        target.write(original)
++        target.write(b"\0" + uleb(len(custom)) + custom)
++    del original
++
++    budget = int(args.chunk_mib * 1024 * 1024)
++    groups = []
++    current = []
++    current_bytes = 0
++    for index, name in symbols.items():
++        # Keep tiny dispatch gateways in the primary module. Splitting those
++        # as well creates >300k placeholder imports, exceeding browser limits.
++        # The large instruction bodies account for almost all code bytes.
++        if index < imports or not name.startswith("body_"):
++            continue
++        size = sizes[index - imports]
++        if current and current_bytes + size > budget:
++            groups.append((current, current_bytes))
++            current, current_bytes = [], 0
++        current.append(index)
++        current_bytes += size
++    if current:
++        groups.append((current, current_bytes))
++    if not groups:
++        raise ValueError("No translated functions identified in the matching symbol map")
++    manifest = args.out / "split.manifest"
++    manifest.write_text("\n\n".join(
++        f"code{number:03d}.wasm\n" + "\n".join(f"f{i}" for i in indices)
++        for number, (indices, _) in enumerate(groups)) + "\n")
++    print(f"Splitting {sum(len(g) for g, _ in groups)} translated functions "
++          f"into {len(groups)} complete code modules", flush=True)
++    # Enabling every future Wasm proposal changes the import ABI (exact
++    # function references). Retain the engine's established browser features.
++    command = [str(args.tool), str(named), *FEATURES, "--multi-split",
++               "--manifest", str(manifest), "--out-prefix", str(args.out) + "/",
++               "-o", str(args.out / "primary.wasm"), "--placeholdermap",
++               "--placeholder-namespace-prefix=code_", "--import-namespace=primary"]
++    env = dict(os.environ, BINARYEN_CORES="2")
++    subprocess.run(command, check=True, env=env)
++    # Binaryen appends .wasm to manifest names. Keep its namespace names,
++    # while serving each codeNNN.wasm.wasm output as codeNNN.wasm.
++    for path in args.out.glob("code*.wasm.wasm"):
++        path.rename(path.with_suffix(""))
++    outputs = []
++    for path in sorted(args.out.glob("*.wasm")):
++        if path == named:
++            continue
++        outputs.append({"file": path.name, "bytes": path.stat().st_size,
++                        "sha256": sha256(path)})
++    report = {"originalSha256": sha256(args.wasm), "originalBytes": args.wasm.stat().st_size,
++              "chunkBudget": budget, "functionsPreserved": sum(len(g) for g, _ in groups),
++              "modules": outputs, "note": "Complete code retained; runtime loading requires split-loader.js"}
++    (args.out / "split-report.json").write_text(json.dumps(report, indent=2) + "\n")
++    print(json.dumps({"modules": len(outputs), "primaryBytes": (args.out / "primary.wasm").stat().st_size,
++                      "largestSecondaryBytes": max(x["bytes"] for x in outputs if x["file"] != "primary.wasm")}))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/recomp/tests/test_split_wasm.py b/tools/recomp/tests/test_split_wasm.py
+new file mode 100644
+index 0000000..ebf331e
+--- /dev/null
++++ b/tools/recomp/tests/test_split_wasm.py
+@@ -0,0 +1,100 @@
++"""Real split-module execution, including a cold cross-module call and state."""
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++import sys
++
++
++KIT = Path(__file__).resolve().parents[3]
++sys.path.insert(0, str(KIT / "tools/recomp"))
++from split_wasm import FEATURES
++
++
++class SplitLoaderTests(unittest.TestCase):
++    def test_cold_calls_share_memory_and_are_loaded_once(self):
++        split = os.environ.get("RECOMP_WASM_SPLIT") or shutil.which("wasm-split")
++        node = shutil.which("node")
++        if not split or not node:
++            self.skipTest("Binaryen wasm-split and Node are required")
++        assembler = Path(split).with_name("wasm-as")
++        if not assembler.is_file():
++            self.skipTest("Matching Binaryen assembler is unavailable")
++        with tempfile.TemporaryDirectory(prefix="recomp-split-test-") as directory:
++            root = Path(directory)
++            source = root / "sample.wat"
++            source.write_text('''(module
++              (import "env" "memory" (memory 1 2 shared))
++              (func $host_one (result i32) (i32.const 1))
++              (func $body_a (param $n i32) (result i32)
++                (i32.store (i32.const 0)
++                  (i32.add (i32.load (i32.const 0)) (i32.const 1)))
++                (i32.add (local.get $n) (call $host_one)))
++              (func $body_b (param $n i32) (result i32)
++                (call $body_a (call $body_a (local.get $n))))
++              (func (export "run") (param $n i32) (result i32)
++                (call $body_b (local.get $n))))''')
++            subprocess.run([str(assembler), str(source), "-g", *FEATURES,
++                            "-o", str(root / "sample.wasm")], check=True)
++            (root / "modules.txt").write_text("code000.wasm\nbody_a\n\ncode001.wasm\nbody_b\n")
++            subprocess.run([str(split), str(root / "sample.wasm"), *FEATURES,
++                            "--multi-split", "--manifest", str(root / "modules.txt"),
++                            "--placeholder-namespace-prefix=code_", "--import-namespace=primary",
++                            "--out-prefix", str(root) + "/", "-o", str(root / "primary.wasm")],
++                           check=True, env=dict(os.environ, BINARYEN_CORES="2"))
++            for path in root.glob("code*.wasm.wasm"):
++                path.rename(path.with_suffix(""))
++            test = root / "check.cjs"
++            test.write_text('''const fs = require('node:fs');
++const vm = require('node:vm');
++const assert = require('node:assert/strict');
++const {pathToFileURL} = require('node:url');
++const {Worker} = require('node:worker_threads');
++vm.runInThisContext(fs.readFileSync(process.argv[2], 'utf8'));
++(async () => {
++  const base = pathToFileURL(__dirname + '/').href;
++  let reads = 0;
++  const state = RecompSplitLoader.install({base,
++    loadBytes: url => {reads++; return fs.readFileSync(new URL(url));}});
++  const memory = new WebAssembly.Memory({initial:1, maximum:2, shared:true});
++  const {instance} = await WebAssembly.instantiate(fs.readFileSync(__dirname+'/primary.wasm'), {env:{memory}});
++  assert.equal(state.modules.size, 0);
++  assert.equal(instance.exports.run(40), 42);
++  assert.equal(new Uint32Array(memory.buffer)[0], 2);
++  assert.equal(instance.exports.run(5), 7);
++  assert.equal(new Uint32Array(memory.buffer)[0], 4);
++  assert.equal(state.modules.size, 2);
++  assert.equal(reads, 2);
++  assert.deepEqual(state.failures, []);
++  const compiled = new WebAssembly.Module(fs.readFileSync(__dirname+'/primary.wasm'));
++  const workerResult = await new Promise((resolve, reject) => {
++    const code = `const {parentPort,workerData:d}=require('node:worker_threads');
++      const fs=require('node:fs'),vm=require('node:vm');
++      vm.runInThisContext(fs.readFileSync(d.loader,'utf8'));
++      const state=RecompSplitLoader.install({base:d.base,loadBytes:u=>fs.readFileSync(new URL(u))});
++      const instance=new WebAssembly.Instance(d.compiled,{env:{memory:d.memory}});
++      parentPort.postMessage({result:instance.exports.run(10),loaded:state.modules.size});`;
++    const worker = new Worker(code, {eval:true,workerData:{compiled,memory,base,loader:process.argv[2]}});
++    worker.once('message', resolve); worker.once('error', reject);
++  });
++  assert.equal(workerResult.result, 12);
++  assert.equal(workerResult.loaded, 2);
++  assert.equal(new Uint32Array(memory.buffer)[0], 6);
++  console.log('PASS: cold calls, shared memory, warm reuse, independent worker tables');
++})().catch(error => {console.error(error); process.exitCode=1;});
++''')
++            result = subprocess.run([node, str(test), str(KIT / "web/player/split-loader.js")],
++                                    capture_output=True, text=True, timeout=30)
++            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++            retained = os.environ.get('RECOMP_SPLIT_FIXTURE_OUT')
++            if retained:
++                destination = Path(retained)
++                destination.mkdir(parents=True, exist_ok=True)
++                for path in root.glob('*.wasm'):
++                    shutil.copy2(path, destination / path.name)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/web/player/split-loader.js b/web/player/split-loader.js
+new file mode 100644
+index 0000000..ba97780
+--- /dev/null
++++ b/web/player/split-loader.js
+@@ -0,0 +1,179 @@
++/* Demand-load complete Binaryen code modules into each worker's Wasm table.
++ * Memory and mutable globals stay owned by the primary instance. Only compiled
++ * code is partitioned; a cold function is never replaced by a stub result.
++ */
++(function (root) {
++  'use strict';
++
++  function install(options) {
++    const wasm = root.WebAssembly;
++    const Instance = wasm.Instance;
++    const Module = wasm.Module;
++    const instantiate = wasm.instantiate.bind(wasm);
++    const instantiateStreaming = wasm.instantiateStreaming?.bind(wasm);
++    const prefix = options.placeholderPrefix || 'code_.';
++    const state = {primary: null, table: null, modules: new Map(), namespaces: new Map(),
++      loading: new Set(), bytes: 0, failures: [], imports: null,
++      workerModules: new Set(), workerEvents: []};
++
++    function report(detail) {
++      const event = {...detail, loadedModules: state.modules.size, loadedBytes: state.bytes};
++      options.report?.(event);
++      if (typeof root.document === 'undefined') root.postMessage?.({type: 'recomp-code-loading', ...event});
++      else root.dispatchEvent?.(new CustomEvent('recomp-code-loading', {detail: event}));
++    }
++
++    function read(url) {
++      if (options.loadBytes) return options.loadBytes(url);
++      const request = new XMLHttpRequest();
++      request.open('GET', url, false);
++      const documentThread = typeof root.document !== 'undefined';
++      if (documentThread) request.overrideMimeType('text/plain; charset=x-user-defined');
++      else request.responseType = 'arraybuffer';
++      request.send();
++      if (request.status !== 200 || !request.response)
++        throw new Error('Code download failed: HTTP ' + request.status);
++      if (!documentThread) return request.response;
++      // Browsers disallow arraybuffer responseType on synchronous document
++      // XHR. The byte-preserving text encoding is a fallback for callbacks;
++      // normal guest execution loads on a worker using ArrayBuffer directly.
++      const text = request.responseText;
++      const bytes = new Uint8Array(text.length);
++      for (let i=0; i<text.length; i++) bytes[i]=text.charCodeAt(i)&255;
++      return bytes.buffer;
++    }
++
++    function load(name) {
++      if (state.modules.has(name)) return;
++      if (!state.primary) throw new Error('Code requested before the primary instance was ready');
++      if (state.loading.has(name)) throw new Error('Recursive code-module initialization: ' + name);
++      if (!/^code[0-9]+\.wasm$/.test(name)) throw new Error('Invalid code-module name: ' + name);
++      state.loading.add(name);
++      report({phase: 'loading', module: name});
++      try {
++        const bytes = read(new URL(name, options.base).href);
++        const compiled = new Module(bytes);
++        // Construct with the unwrapped constructor: this is a secondary, not
++        // another Emscripten primary. Its element segments repair table slots.
++        const imports = Object.assign({}, state.imports, {primary: state.primary});
++        const instance = new Instance(compiled, imports);
++        state.modules.set(name, {module: compiled, instance});
++        state.bytes += bytes.byteLength;
++        report({phase: 'ready', module: name});
++      } catch (error) {
++        state.failures.push({module: name, message: String(error)});
++        report({phase: 'error', module: name, message: String(error)});
++        throw error;
++      } finally {
++        state.loading.delete(name);
++      }
++    }
++
++    function namespace(name) {
++      if (state.namespaces.has(name)) return state.namespaces.get(name);
++      const module = name.slice(prefix.length);
++      const functions = new Map();
++      const proxy = new Proxy(Object.create(null), {
++        get(target, property) {
++          if (typeof property !== 'string') return undefined;
++          if (!/^[0-9]+$/.test(property)) throw new Error('Invalid code-table slot: ' + property);
++          if (!functions.has(property)) {
++            const slot = Number(property);
++            const placeholder = (...args) => {
++              const cold = !state.modules.has(module);
++              const before = cold ? state.table?.get(slot) : null;
++              load(module);
++              const actual = state.table?.get(slot);
++              if (!actual || (cold && actual === before))
++                throw new Error('Code module did not initialize table slot ' + slot);
++              return actual(...args);
++            };
++            functions.set(property, placeholder);
++          }
++          return functions.get(property);
++        }
++      });
++      state.namespaces.set(name, proxy);
++      return proxy;
++    }
++
++    function importsFor(imports) {
++      return new Proxy(imports || {}, {
++        get(target, name) {
++          if (typeof name === 'string' && name.startsWith(prefix)) return namespace(name);
++          return Reflect.get(target, name);
++        }
++      });
++    }
++
++    function capture(instance, imports) {
++      const exports = instance.exports;
++      const table = Object.values(exports).find(value => value instanceof wasm.Table);
++      if (table && !state.primary) {
++        state.primary = exports;
++        state.table = table;
++        state.imports = imports;
++        report({phase: 'primary-ready'});
++      }
++      return instance;
++    }
++
++    wasm.Instance = new Proxy(Instance, {
++      construct(target, args) {
++        const imports = importsFor(args[1]);
++        return capture(new Instance(args[0], imports), imports);
++      }
++    });
++    wasm.instantiate = async (source, imports) => {
++      const wrapped = importsFor(imports);
++      const result = await instantiate(source, wrapped);
++      capture(result.instance || result, wrapped);
++      return result;
++    };
++    if (instantiateStreaming) wasm.instantiateStreaming = async (source, imports) => {
++      const wrapped = importsFor(imports);
++      const result = await instantiateStreaming(source, wrapped);
++      capture(result.instance, wrapped);
++      return result;
++    };
++    state.load = load;
++    if (typeof root.document !== 'undefined' && root.Worker) {
++      const Worker = root.Worker;
++      root.Worker = new Proxy(Worker, {
++        construct(target, args) {
++          const worker = new Worker(...args);
++          worker.addEventListener('message', event => {
++            if (event.data?.type !== 'recomp-code-loading') return;
++            event.stopImmediatePropagation();
++            if (event.data.phase === 'ready') state.workerModules.add(event.data.module);
++            state.workerEvents.push(event.data);
++            if (state.workerEvents.length > 200) state.workerEvents.shift();
++            root.dispatchEvent(new CustomEvent('recomp-code-loading', {detail: event.data}));
++          });
++          return worker;
++        }
++      });
++      let notice;
++      root.addEventListener('recomp-code-loading', event => {
++        const detail = event.detail;
++        if (!notice) {
++          notice = root.document.createElement('div');
++          notice.setAttribute('role', 'status');
++          notice.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);'
++            + 'z-index:10000;background:#102419;color:#effaf2;border:1px solid #416950;'
++            + 'padding:10px 18px;border-radius:10px;font:14px system-ui;pointer-events:none';
++          root.document.body.appendChild(notice);
++        }
++        notice.hidden = detail.phase !== 'loading' && detail.phase !== 'error';
++        notice.textContent = detail.phase === 'error'
++          ? 'Download interrupted. Reload to try again; your saved game is kept.'
++          : 'Loading the next part…';
++      });
++    }
++    root.recompCodeModules = state;
++    return state;
++  }
++
++  root.RecompSplitLoader = {install};
++  if (typeof module !== 'undefined' && module.exports) module.exports = {install};
++})(globalThis);
+diff --git a/platform/tests/web_memory_tests.cpp b/platform/tests/web_memory_tests.cpp
+new file mode 100644
+index 0000000..b744302
+--- /dev/null
++++ b/platform/tests/web_memory_tests.cpp
+@@ -0,0 +1,47 @@
++// Runs in Node against the actual WebAssembly platform implementation.
++#include "../os.h"
++#include <emscripten.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++int main() {
++    const size_t bytes = 512u * 1024u * 1024u;
++    double before = EM_ASM_DOUBLE({ return process.memoryUsage().rss; });
++    uint8_t *arena = (uint8_t *)os_vm_reserve(bytes);
++    if (!arena || ((uintptr_t)arena & 65535))
++        return 1;
++    double after = EM_ASM_DOUBLE({ return process.memoryUsage().rss; });
++    if (after - before > 64.0 * 1024.0 * 1024.0)
++        return 2;
++    if (arena[0] || arena[bytes / 2] || arena[bytes - 1])
++        return 3;
++    arena[0] = 7;
++    arena[bytes / 2] = 11;
++    arena[bytes - 1] = 13;
++    // malloc must coexist with the fresh interval, including another mapping.
++    uint8_t *ordinary = (uint8_t *)malloc(8u * 1024u * 1024u);
++    if (!ordinary)
++        return 4;
++    memset(ordinary, 23, 8u * 1024u * 1024u);
++    uint8_t *second = (uint8_t *)os_vm_reserve(65536);
++    if (!second || second == arena || second[0] || second[65535])
++        return 5;
++    if (arena[0] != 7 || arena[bytes / 2] != 11 || arena[bytes - 1] != 13)
++        return 6;
++    os_vm_release(second, 65536);
++    free(ordinary);
++    os_vm_release(arena, bytes);
++    uint8_t *reused = (uint8_t *)os_vm_reserve(65536);
++    if (!reused)
++        return 7;
++    for (size_t i = 0; i < 65536; ++i)
++        if (reused[i])
++            return 8;
++    os_vm_release(reused, 65536);
++    printf("PASS: fresh 512 MiB arena, RSS increase %.2f MiB; malloc, additional mapping and "
++           "zeroed reuse\n",
++           (after - before) / 1048576.0);
++    return 0;
++}

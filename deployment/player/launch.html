@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ashes Cricket 2009</title>
+<style>body{margin:0;min-height:100dvh;display:grid;place-content:center;background:#070b08;color:#effaf2;font:16px/1.5 system-ui;padding:24px;box-sizing:border-box}a,button{color:#a6d5b5}button{background:#14241a;border:1px solid #416950;border-radius:8px;padding:10px 16px;font:inherit}</style>
+<main><h1>Ashes Cricket 2009</h1><p id="status" role="status">Opening the game…</p>
+<button id="retry" hidden>Try again</button><p><a href="/ashes/">← Back to Ashes</a></p></main>
+<script type="module">
+const message=document.getElementById('status'),retry=document.getElementById('retry');
+retry.onclick=()=>location.reload();
+try{
+  const response=await fetch('/ashes/release.json',{cache:'no-store'});
+  if(!response.ok)throw new Error('The game could not be reached.');
+  const release=await response.json(),params=new URLSearchParams(location.search);
+  const ios=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+  const mobile=params.get('engine')!=='desktop'&&(ios||matchMedia('(pointer:coarse)').matches||params.get('engine')==='split'||params.get('device')==='ios');
+  const target=new URL(mobile&&release.mobilePlayer?release.mobilePlayer:release.player,location.origin);
+  if(target.origin!==location.origin||!target.pathname.startsWith('/ashes/play/'))throw new Error('The game link is invalid.');
+  target.search=location.search;
+  location.replace(target.href);
+}catch(error){message.textContent='The game could not load. Check your connection and try again.';retry.hidden=false;}
+</script></html>
